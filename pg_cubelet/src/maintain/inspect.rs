@@ -50,8 +50,8 @@ fn require_readable(
 }
 
 /// Implements `cubelet.index_drift` (needs `SELECT`, see
-/// [`require_readable`]): NULLs for an older layout tag
-/// ([`compute_drift`]).
+/// [`require_readable`]): NULL counts and drift 1.0 for an older
+/// layout tag ([`super::Drift::OlderTag`]).
 pub(crate) fn index_drift(
     idx: PgRelation
 ) -> (Option<i64>, Option<i64>, Option<f64>) {

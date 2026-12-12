@@ -127,6 +127,7 @@ fn create_extension_vector() {
 struct SqlError {
     message: String,
     hint: Option<String>,
+    detail: Option<String>,
     sqlstate: String,
 }
 
@@ -143,6 +144,7 @@ fn error_of(f: impl FnOnce() + std::panic::UnwindSafe) -> SqlError {
     SqlError {
         message: caught.message,
         hint: caught.hint,
+        detail: caught.detail,
         sqlstate: crate::guard::sqlstate(caught.code),
     }
 }

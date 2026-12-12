@@ -4,7 +4,7 @@
 //! `calibration_queries` table (`crate::calibration_queries`).
 //! [`isolated`] confines an ERROR to its step; [`rolled_back_caught`]
 //! runs one read, gives its locks back and hands an ERROR back as an
-//! answer.
+//! answer ([`rolled_back_caught_unless`]: or raises it again).
 
 use std::panic::UnwindSafe;
 
@@ -23,6 +23,8 @@ pub(crate) struct Caught {
     pub(crate) code: PgSqlErrorCode,
     #[cfg(feature = "pg_test")]
     pub(crate) hint: Option<String>,
+    #[cfg(feature = "pg_test")]
+    pub(crate) detail: Option<String>,
 }
 
 /// The five-character SQLSTATE of `code`.
@@ -61,6 +63,8 @@ impl Caught {
             code: report.sql_error_code(),
             #[cfg(feature = "pg_test")]
             hint: report.hint().map(str::to_string),
+            #[cfg(feature = "pg_test")]
+            detail: report.detail().map(str::to_string),
         }
     }
 
@@ -133,6 +137,7 @@ pub(crate) fn isolated<T>(
 /// always rolled back, which releases the locks it took (a
 /// statement's locks otherwise live to the end of the transaction).
 /// An ERROR comes out as `Err` after the rollback; nothing is raised.
+#[cfg(feature = "pg_test")]
 pub(crate) fn rolled_back_caught<T>(
     body: impl FnOnce() -> T + UnwindSafe
 ) -> Result<T, Caught> {
@@ -142,6 +147,27 @@ pub(crate) fn rolled_back_caught<T>(
         .execute();
     end(frame, false);
     result
+}
+
+/// [`rolled_back_caught`], except that an ERROR `raise` picks is
+/// raised again after the rollback, unchanged: its detail, hint and
+/// context included.
+pub(crate) fn rolled_back_caught_unless<T>(
+    body: impl FnOnce() -> T + UnwindSafe,
+    raise: impl Fn(&Caught) -> bool,
+) -> Result<T, Caught> {
+    let frame = begin();
+    let result = PgTryBuilder::new(|| Ok(body()))
+        .catch_others(|error| Err(Box::new(error)))
+        .execute();
+    end(frame, false);
+    result.map_err(|error| {
+        let caught = Caught::new(&error);
+        if raise(&caught) {
+            (*error).rethrow();
+        }
+        caught
+    })
 }
 
 #[cfg(test)]
@@ -172,6 +198,8 @@ mod tests {
             code,
             #[cfg(feature = "pg_test")]
             hint: None,
+            #[cfg(feature = "pg_test")]
+            detail: None,
         };
         for missing in [
             PgSqlErrorCode::ERRCODE_UNDEFINED_TABLE,

@@ -306,6 +306,18 @@ fn attempt(
         if let Some(message) = error {
             return Attempt::Failed(message);
         }
+        let drift =
+            row.get_by_name::<f64, _>("drift_fraction").expect(
+                "pg_cubelet: maintenance attempt drift query failed",
+            );
+        // `index_drift` always reports a fraction; if it ever does
+        // not, only this index's schedule records it.
+        let Some(drift) = drift else {
+            return Attempt::Failed(
+                "pg_cubelet: index_drift reported no drift_fraction"
+                    .to_string(),
+            );
+        };
         Attempt::Checked {
             reindexed: row
                 .get_by_name::<bool, _>("reindexed")
@@ -317,17 +329,7 @@ fn attempt(
                     "pg_cubelet: maintenance attempt reindexed \
                      unexpectedly NULL",
                 ),
-            drift: row
-                .get_by_name::<f64, _>("drift_fraction")
-                .expect(
-                    "pg_cubelet: maintenance attempt drift_fraction \
-                     query failed",
-                )
-                // `index_drift` always reports a fraction.
-                .expect(
-                    "pg_cubelet: maintenance attempt drift_fraction \
-                     unexpectedly NULL",
-                ),
+            drift,
         }
     })
 }
@@ -550,11 +552,13 @@ pub(crate) fn maintenance_status() -> Vec<MaintenanceStatusRow> {
     rows.into_iter()
         .map(|r| {
             let (index_name, drift) = live_drift(r.index_relid);
-            let (inserted, total, fraction) = drift
-                .map(Drift::columns)
-                .map_or((None, None, None), |(i, t, f)| {
-                    (i, t, Some(f))
-                });
+            let (inserted, total, fraction) = match drift {
+                Some(drift) => {
+                    let (inserted, total, fraction) = drift.columns();
+                    (inserted, total, Some(fraction))
+                }
+                None => (None, None, None),
+            };
             MaintenanceStatusRow {
                 index_name,
                 drift_threshold: r.drift_threshold,

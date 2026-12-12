@@ -821,7 +821,7 @@ fn native_calib_queries_a_rebuild_falls_back_to_rows_with_a_warning()
                 LANGUAGE plpgsql
                 AS $$
             BEGIN RAISE EXCEPTION 'calq deadlock' USING ERRCODE =
-                '40P01'; END
+                '40P01', DETAIL = 'calq lock detail'; END
             $$
         "#,
     )
@@ -837,6 +837,11 @@ fn native_calib_queries_a_rebuild_falls_back_to_rows_with_a_warning()
     .expect("view");
     let interrupted = |error: SqlError| {
         assert_sql_error(&error, "40P01", &["calq deadlock"]);
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("calq lock detail"),
+            "{error:?}"
+        );
         assert!(
             !error.message.contains("calibration_queries")
                 && error.hint.is_none(),
@@ -854,6 +859,65 @@ fn native_calib_queries_a_rebuild_falls_back_to_rows_with_a_warning()
     )
     .expect("set");
     interrupted(sql_error("REINDEX INDEX calq_fb_idx"));
+
+    // A view that raises `code` while it is read.
+    let raising_view = |view: &str, code: &str| {
+        Spi::run(&format!(
+            r#"
+                CREATE FUNCTION {view}_f(v vector) RETURNS VECTOR
+                    LANGUAGE plpgsql
+                    AS $$
+                BEGIN RAISE EXCEPTION 'calq {code}' USING ERRCODE =
+                    '{code}'; END
+                $$
+            "#
+        ))
+        .expect("function");
+        Spi::run(&format!(
+            r#"
+                CREATE VIEW {view} AS
+                SELECT {view}_f(embedding)::VECTOR(16) AS embedding
+                FROM calq_fb_q
+            "#
+        ))
+        .expect("view");
+    };
+
+    // A cancelled statement is an interruption too.
+    raising_view("calq_fb_cancel", "57014");
+    let error = sql_error(&calq_create_sql(
+        "calq_fb_new",
+        "calq_fb",
+        Some("public.calq_fb_cancel"),
+    ));
+    assert_sql_error(&error, "57014", &["calq 57014"]);
+    assert!(error.hint.is_none(), "{error:?}");
+
+    // A lock the read could not get is about the table: a rebuild
+    // falls back, CREATE INDEX refuses with the hint.
+    raising_view("calq_fb_locked", "55P03");
+    Spi::run(
+        "ALTER INDEX calq_fb_idx SET (calibration_queries = \
+         'public.calq_fb_locked')",
+    )
+    .expect("set");
+    let (_, warnings) = capture_warnings(|| {
+        Spi::run("REINDEX INDEX calq_fb_idx")
+            .expect("a busy table falls back");
+    });
+    assert!(
+        warnings.iter().any(|w| w.contains("SQLSTATE 55P03")
+            && w.contains("calibrating on table rows instead")),
+        "{warnings:?}"
+    );
+    calq_is("calq_fb_idx", "fallback", 0);
+    let error = sql_error(&calq_create_sql(
+        "calq_fb_new",
+        "calq_fb",
+        Some("public.calq_fb_locked"),
+    ));
+    assert_sql_error(&error, "55P03", &["calq 55P03"]);
+    assert_sql_hint(&error, "Make the table readable");
 }
 
 #[pg_test]

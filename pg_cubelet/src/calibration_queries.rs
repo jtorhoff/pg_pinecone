@@ -59,12 +59,12 @@ impl Problem {
     fn new(
         code: PgSqlErrorCode,
         message: String,
-        hint: &str,
+        hint: impl Into<String>,
     ) -> Problem {
         Problem {
             code,
             message,
-            hint: hint.to_string(),
+            hint: hint.into(),
         }
     }
 
@@ -363,7 +363,7 @@ pub(crate) fn choose_column<'a>(
                     many.len(),
                     names.join(", ")
                 ),
-                &format!("Name one of them: '{table}(column)'."),
+                format!("Name one of them: '{table}(column)'."),
             ))
         }
     }
@@ -490,21 +490,25 @@ pub(crate) fn draw(
         Err(problem) => return problem.report(rebuild),
     };
     let indexed_type = crate::pg::column_type(heap_id, heap_attnum);
-    let attempt = guard::rolled_back_caught(AssertUnwindSafe(|| {
-        fetch(&spec, owner, heap_id, indexed_type, dim, seed, limit)
-    }));
+    // An interruption says nothing about the table: it is raised
+    // again as it was.
+    let attempt = guard::rolled_back_caught_unless(
+        AssertUnwindSafe(|| {
+            fetch(
+                &spec,
+                owner,
+                heap_id,
+                indexed_type,
+                dim,
+                seed,
+                limit,
+            )
+        }),
+        is_interruption,
+    );
     match attempt {
         Ok(Ok(drawn)) => Draw::Drawn(drawn),
         Ok(Err(problem)) => problem.report(rebuild),
-        // Says nothing about the table: raised as it was caught.
-        Err(caught) if is_interruption(&caught) => {
-            crate::errors::error_with_code(
-                caught.code,
-                caught.message,
-                None,
-                None,
-            )
-        }
         Err(caught) => {
             // A rebuild's WARNING reaches whoever ran it, not the
             // owner: the text of an error a view
@@ -581,21 +585,21 @@ fn fetch(
     .expect("pg_cubelet: has_schema_privilege failed")
     .unwrap_or(false);
     if !may_use_schema {
-        return Err(Problem {
-            code: PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
-            message: format!(
+        return Err(Problem::new(
+            PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+            format!(
                 "permission denied for schema \"{}\": a build reads \
                  the table as the owner of \"{heap_name}\" ({who})",
                 spec.schema
             ),
-            hint: grant_hint(
+            grant_hint(
                 &format!(
                     "USAGE ON SCHEMA {}",
                     quote_identifier(&spec.schema)
                 ),
                 &role,
             ),
-        });
+        ));
     }
     let relid = crate::pg::relation_oid(&spec.table, namespace)
         .ok_or_else(missing)?;
@@ -667,14 +671,14 @@ fn fetch(
     .expect("pg_cubelet: has_column_privilege failed")
     .unwrap_or(false);
     if !may_select {
-        return Err(Problem {
-            code: PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
-            message: format!(
+        return Err(Problem::new(
+            PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+            format!(
                 "permission denied for table \"{name}\": a build \
                  reads it as the owner of \"{heap_name}\" ({who})"
             ),
-            hint: grant_hint(&format!("SELECT ON {name}"), &role),
-        });
+            grant_hint(&format!("SELECT ON {name}"), &role),
+        ));
     }
     // No wait: a refresh that holds the table must not stall a
     // rebuild, which holds the indexed table's lock. The
@@ -881,7 +885,7 @@ fn read(
                         malformed.message(&format!(
                             "a query in \"{table}\""
                         )),
-                        &format!(
+                        format!(
                             "Re-embed or delete the row: SELECT * \
                              FROM {table} WHERE pg_catalog.\
                              hashtextextended({col}::pg_catalog.\

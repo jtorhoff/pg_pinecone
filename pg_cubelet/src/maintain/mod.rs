@@ -122,20 +122,24 @@ pub(super) fn warn_if_offline(
     }
 }
 
-/// `(inserted, total, inserted / total)` with `total = total_vectors
-/// + inserted`. Pure, for plain `#[test]`s.
+/// [`Drift::Counted`] with `total = total_vectors + inserted` and
+/// `fraction = inserted / total`. Pure, for plain `#[test]`s.
 fn drift_from_counts(
     total_vectors: u32,
     inserted_since_build: u32,
-) -> (i64, i64, f64) {
+) -> Drift {
     let inserted = inserted_since_build as i64;
     let total = total_vectors as i64 + inserted;
-    let drift_fraction = if total == 0 {
+    let fraction = if total == 0 {
         0.0
     } else {
         inserted as f64 / total as f64
     };
-    (inserted, total, drift_fraction)
+    Drift::Counted {
+        inserted,
+        total,
+        fraction,
+    }
 }
 
 /// How far inserts have moved an index from its build.
@@ -174,23 +178,32 @@ pub(super) fn compute_drift(
         return Drift::OlderTag;
     };
     let inserted = metapage::read_inserted_count_fresh(index);
-    let (inserted, total, fraction) =
-        drift_from_counts(meta.total_vectors, inserted);
-    Drift::Counted {
-        inserted,
-        total,
-        fraction,
-    }
+    drift_from_counts(meta.total_vectors, inserted)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::drift_from_counts;
+    use super::{Drift, drift_from_counts};
+
+    fn counted(
+        inserted: i64,
+        total: i64,
+        fraction: f64,
+    ) -> Drift {
+        Drift::Counted {
+            inserted,
+            total,
+            fraction,
+        }
+    }
 
     #[test]
     fn drift_from_counts_build_1000_insert_300() {
-        let (inserted, total, drift_fraction) =
-            drift_from_counts(1000, 300);
+        let (Some(inserted), Some(total), drift_fraction) =
+            drift_from_counts(1000, 300).columns()
+        else {
+            panic!("counted drift has counts");
+        };
         assert_eq!(inserted, 300);
         assert_eq!(total, 1300);
         assert!(
@@ -202,19 +215,29 @@ mod tests {
 
     #[test]
     fn drift_from_counts_no_inserts_is_zero_drift() {
-        assert_eq!(drift_from_counts(1000, 0), (0, 1000, 0.0));
+        assert_eq!(drift_from_counts(1000, 0), counted(0, 1000, 0.0));
     }
 
     #[test]
     fn drift_from_counts_empty_index_is_zero_drift_not_nan() {
         // An empty index must not divide by zero.
-        assert_eq!(drift_from_counts(0, 0), (0, 0, 0.0));
+        assert_eq!(drift_from_counts(0, 0), counted(0, 0, 0.0));
     }
 
     #[test]
     fn drift_from_counts_all_inserted_is_full_drift() {
         // An index built empty and filled by inserts keeps
         // `total_vectors` 0: drift is 1.0.
-        assert_eq!(drift_from_counts(0, 500), (500, 500, 1.0));
+        assert_eq!(drift_from_counts(0, 500), counted(500, 500, 1.0));
+    }
+
+    #[test]
+    fn drift_columns_are_null_counts_and_full_drift_for_an_older_tag()
+    {
+        assert_eq!(Drift::OlderTag.columns(), (None, None, 1.0));
+        assert_eq!(
+            counted(3, 10, 0.3).columns(),
+            (Some(3), Some(10), 0.3)
+        );
     }
 }
