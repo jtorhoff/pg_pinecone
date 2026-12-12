@@ -116,6 +116,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build the image
-        run: docker build --build-arg PG_MAJOR=19 -t pg_cubelet:pg19 .
+        run: docker build --build-arg PG_MAJOR=19 --tag pg_cubelet:pg19 --platform linux/amd64/v3 .
       - name: Smoke test
         run: ./scripts/docker-smoke.sh pg_cubelet:pg19 19

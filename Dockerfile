@@ -14,7 +14,10 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 ENV PATH=/root/.cargo/bin:${PATH}
 RUN cargo install cargo-pgrx --version ${PGRX_VERSION} --locked
 
-COPY . /src
+COPY Cargo.toml Cargo.lock /src/
+COPY pg_cubelet/Cargo.toml pg_cubelet/pg_cubelet.control /src/pg_cubelet/
+COPY pg_cubelet/src /src/pg_cubelet/src
+COPY pg_cubelet/sql /src/pg_cubelet/sql
 WORKDIR /src/pg_cubelet
 ARG TARGETARCH
 # amd64 at the generic x86-64 baseline is ~2.6x slower on the native engine's
