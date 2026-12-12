@@ -16,10 +16,10 @@
 
 use super::distance;
 
-/// The three opclasses `am::metric_for_opclass` maps to — plain `u8`
-/// on disk (the metapage's `metric` field), not a bare `String`, so
-/// the metapage has a fixed-width, allocation-free representation
-/// like every other field in it.
+/// The three opclasses `build_checks::metric_for_opclass` maps to —
+/// plain `u8` on disk (the metapage's `metric` field), not a bare
+/// `String`, so the metapage has a fixed-width, allocation-free
+/// representation like every other field in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
     L2 = 0,
@@ -74,11 +74,11 @@ pub(crate) fn l2_norm(a: &[f32]) -> f32 {
     distance::dot(a, a).sqrt()
 }
 
-/// The exact distance `am::metric_for_opclass`'s metric would compute
-/// for `a`/`b` — used for k-means assignment (which needs *a*
-/// distance, exact or not) and exact-rescore (which needs *the*
-/// distance pgvector's own operator would return, since tests compare
-/// against it directly).
+/// The exact distance `build_checks::metric_for_opclass`'s metric
+/// would compute for `a`/`b` — used for k-means assignment (which
+/// needs *a* distance, exact or not) and exact-rescore (which needs
+/// *the* distance pgvector's own operator would return, since tests
+/// compare against it directly).
 pub(crate) fn exact_distance(
     metric: Metric,
     a: &[f32],

@@ -124,7 +124,7 @@ impl Kernel {
 
     // Skylake and Cascade Lake lose more clock to 512-bit FMA than
     // the kernel saves; Ice Lake and Zen 4 (the parts with
-    // VPOPCNTDQ, like the Hamming kernel's gate) do not.
+    // VPOPCNTDQ, like `kernel.rs`'s AVX-512 gate) do not.
     fn preferred(self) -> bool {
         match self {
             #[cfg(target_arch = "x86_64")]

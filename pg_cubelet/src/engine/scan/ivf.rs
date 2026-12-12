@@ -559,7 +559,7 @@ impl IvfCont {
     }
 
     /// The next batch, exact-rescored, best first: the next `pool`
-    /// candidates of the probed lists by sketch distance
+    /// candidates of the probed lists by estimated distance
     /// (deepen), or once none are left the best `pool` of the
     /// next `n_lists` lists (widen).
     pub(super) fn next_batch(

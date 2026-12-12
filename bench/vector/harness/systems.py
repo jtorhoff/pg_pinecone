@@ -233,7 +233,7 @@ class System:
             return (f"CREATE INDEX {idx} ON {table} USING ivfflat ({column} {opclass}) "
                     f"WITH (lists = {lists})")
         if self.kind == "pg_cubelet_native":
-            # am/mod.rs's ambuild: one vector column, then AT MOST one filter
+            # build_checks.rs (from ambuild): one vector column, then AT MOST one filter
             # column -- `build_params["filter_column"]` (if set) must be the
             # int2 EQUALITY-mirror column (`loader.filter_eq_column_name`),
             # never the boolean one pgvector systems query (bool has no

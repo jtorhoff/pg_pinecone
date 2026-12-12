@@ -768,7 +768,7 @@ fn am_iterative_scan_deepens_to_fill_the_limit_at_default_settings() {
 
 /// The 24 matching rows lie anywhere, so at defaults (40 of 100
 /// lists) recall is bounded by list coverage; with every list
-/// probed only the sketch ranking is left.
+/// probed only the estimate's ranking is left.
 #[pg_test]
 fn am_iterative_scan_deepens_on_uniform_data_too() {
     install_am_opclasses();
@@ -895,7 +895,7 @@ fn am_iterative_scan_exhausts_the_probed_lists_before_probing_more() {
 }
 
 /// The residual passes the 30 farthest rows of the first set: the
-/// bottom of its sketch ranking, still short of any new list.
+/// bottom of its estimate ranking, still short of any new list.
 #[pg_test]
 fn am_iterative_scan_finds_a_deep_residual_match_without_probing_more_lists()
  {

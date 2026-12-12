@@ -24,7 +24,7 @@
 #                            it doesn't come up cleanly): GenericXLog is
 #                            ordinary WAL, so a hot standby should serve the
 #                            same scans as the primary.
-#   D7 mid-insert batch   -- local aminsert: kill -9 partway through a
+#   D7 mid-insert batch   -- aminsert: kill -9 partway through a
 #                            long autocommit INSERT batch against a clustered
 #                            index; committed inserts must replay into the
 #                            index (each self-findable), uncommitted ones
@@ -412,7 +412,7 @@ record SETUP PASS "dedicated instance up on port $PORT (data checksums on, pg_cu
 # D1: kill mid-ambuild -- transactional DDL must roll back cleanly.
 # ---------------------------------------------------------------------------
 drill_ambuild() {
-    record D1_AMBUILD RUNNING "200k-row local build, kill -9 mid-ambuild"
+    record D1_AMBUILD RUNNING "200k-row build, kill -9 mid-ambuild"
     leg_precheck D1_AMBUILD || return
     local table=crash1 n=200000 dim=64 nclust=400
 
@@ -618,7 +618,7 @@ drill_mid_scan() {
 
 # ---------------------------------------------------------------------------
 # D4: UNLOGGED table -- the init-fork reset path must leave a
-# VALID EMPTY index; repopulating via plain INSERTs (local aminsert --
+# VALID EMPTY index; repopulating via plain INSERTs (aminsert --
 # the reset image is a flat empty index, so inserts land as counter bumps
 # and flat scans read the heap) + a REINDEX then makes it a functional
 # clustered index again.
@@ -672,7 +672,7 @@ drill_unlogged() {
     fi
 
     # Repopulating: the reset image is a flat EMPTY index, so plain
-    # INSERTs land through local aminsert (flat mode: counter bump only; the
+    # INSERTs land through aminsert (flat mode: counter bump only; the
     # flat scan path reads the heap, exact by construction). The n=20000
     # bulk insert crosses 2x the default small_n_threshold (10000), so the
     # documented flat-growth WARNING fires mid-statement -- expected, not an

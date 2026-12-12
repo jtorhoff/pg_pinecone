@@ -63,8 +63,8 @@ fn am_build_and_scan_recall_smoke() {
     // seeds from the clock). n = 10_000 is the default
     // small_n_threshold, so this takes the IVF path.
     // rescore_multiplier = 10: in 20 tight clusters of 500 rows the
-    // sketch can't rank inside a cluster, so the pool must hold most
-    // of it (at 3, recall@10 is 0.805).
+    // estimate can't rank inside a cluster, so the pool must hold
+    // most of it (at 3, recall@10 is 0.805).
     Spi::run(&format!(
         "CREATE INDEX {table}_idx ON {table} USING cubelet \
          (embedding vector_l2_ops) WITH (seed = 42, \

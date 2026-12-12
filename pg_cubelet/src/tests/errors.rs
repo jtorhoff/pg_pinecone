@@ -162,3 +162,97 @@ fn a_malformed_vector_datum_is_refused() {
         );
     }
 }
+
+/// A malformed vector reaching the build, an insert or a scan's
+/// query is 22000 with a hint naming the SQL, not a read past the
+/// value.
+#[pg_test]
+fn a_malformed_vector_is_refused_by_build_insert_and_query() {
+    install_am_opclasses();
+    // SAFETY: a palloc'd, 4-byte-header varlena of 5 `f32`s whose
+    // dimension word says 4: pgvector reads 4 of them, this
+    // extension refuses the length.
+    let datum = unsafe {
+        let len = 4 + 4 + 5 * 4;
+        let v = pg_sys::palloc0(len).cast::<pg_sys::varlena>();
+        pg_sys::SET_VARSIZE!(v, len as i32);
+        v.cast::<u8>().add(4).cast::<i16>().write(4);
+        pg_sys::Datum::from(v)
+    };
+    let vector = Spi::get_one::<pg_sys::Oid>(
+        "SELECT 'vector'::pg_catalog.regtype::pg_catalog.oid",
+    )
+    .expect("vector oid")
+    .expect("pgvector");
+    let with_datum = move |sql: &str| {
+        Spi::run_with_args(
+            sql,
+            // SAFETY: a varlena datum of the type named.
+            &[unsafe {
+                pgrx::datum::DatumWithOid::new(datum, vector)
+            }],
+        )
+    };
+    // A build includes rows its own transaction deleted: the build's
+    // table keeps the malformed row, the other is indexed clean.
+    let vectors = deterministic_clustered_vectors(25, 50, 4, 3);
+    for table in ["err_mv_build", "err_mv"] {
+        run_sql(&format!(
+            "CREATE TABLE {table} (id BIGINT PRIMARY KEY, embedding \
+             VECTOR(4))"
+        ));
+        bulk_insert_vectors(table, &vectors);
+    }
+    let create = |table: &str| {
+        format!(
+            "CREATE INDEX ON {table} USING cubelet (embedding \
+             vector_l2_ops) WITH (small_n_threshold = 10)"
+        )
+    };
+
+    with_datum("INSERT INTO err_mv_build VALUES (999, $1)")
+        .expect("store the malformed vector");
+    let error = sql_error(&create("err_mv_build"));
+    assert_sql_error(
+        &error,
+        "22000",
+        &[
+            "the vector at heap tuple",
+            "of public.err_mv_build is malformed",
+        ],
+    );
+    let hint = error.hint.clone().unwrap_or_default();
+    let (_, row) = hint.split_once(": ").expect("the hint names SQL");
+    assert_eq!(
+        Spi::get_one::<i64>(&format!("SELECT id FROM ({row}) AS r")),
+        Ok(Some(999)),
+        "{hint}"
+    );
+
+    run_sql(&create("err_mv"));
+    let error = error_of(|| {
+        with_datum("INSERT INTO err_mv VALUES (998, $1)")
+            .expect("should raise");
+    });
+    assert_sql_error(
+        &error,
+        "22000",
+        &["the inserted vector is malformed"],
+    );
+    assert_sql_hint(&error, "INSERT INTO public.err_mv");
+
+    run_sql("SET enable_seqscan = off");
+    let error = error_of(|| {
+        with_datum(
+            "SELECT id FROM err_mv ORDER BY embedding <-> $1 LIMIT 1",
+        )
+        .expect("should raise");
+    });
+    run_sql("SET enable_seqscan = on");
+    assert_sql_error(
+        &error,
+        "22000",
+        &["the query vector is malformed"],
+    );
+    assert_sql_hint(&error, "'[1,2,3]'::vector");
+}

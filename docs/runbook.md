@@ -127,7 +127,7 @@ SELECT queries_source, queries_count, calib_nprobe, calib_recall FROM cubelet.in
 - **Dump and restore.** `pg_dump` writes the option into the `CREATE INDEX`, which a restore runs after loading the data but before it restores GRANTs and refreshes materialized views. The build then fails, and the restore goes on without the index (or stops, with `--exit-on-error` or `ON_ERROR_STOP`), when the owner of the indexed table reads the queries through a GRANT (a table or schema another role owns) or the queries are a materialized view. A parallel `pg_restore -j` can also build the index before the queries table is loaded (it does not know the dependency). Restore without `-j` when the queries are a table (or a view over tables) the indexed table's owner owns, in `public` or a schema that role owns; otherwise create the index after the restore.
 - **Refresh.** Replace the rows when the workload moves and `REINDEX`: inserts into the table of queries recalibrate nothing.
 
-**When centroids are rebuilt.** The IVF centroids (and the calibrated-Hamming stats) are computed
+**When centroids are rebuilt.** The IVF centroids (and the calibrated probe count and pool) are computed
 once at `CREATE INDEX` and recomputed **only** by a full build/REINDEX — there is no incremental or
 scheduled centroid refresh, and `aminsert` never moves them (it assigns each new row to the nearest
 existing centroid). So the centroid-rebuild cadence is exactly your REINDEX cadence: **none by
@@ -176,7 +176,7 @@ it in its next round, whatever its threshold.
 
 **The blocking-REINDEX caveat (read this before turning `auto_maintain` on).** There is no
 `REINDEX CONCURRENTLY` here — the build has real reasons to reject it (see
-`engine/vacuum.rs`'s "CIC/RIC decision": a flat/bootstrap index has no TIDs to enumerate, and the k-means
+`engine/vacuum.rs`'s "Why `CREATE INDEX CONCURRENTLY` is rejected": a flat/bootstrap index has no TIDs to enumerate, and the k-means
 snapshot/catch-up-insert interplay is unvalidated). A maintenance REINDEX therefore takes the
 **same locks as any plain `REINDEX INDEX`** — it blocks writes to the table and blocks reads that
 would use this index for the whole rebuild. Turning `cubelet.auto_maintain` on means the worker can

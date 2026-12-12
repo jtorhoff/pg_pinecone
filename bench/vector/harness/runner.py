@@ -749,7 +749,7 @@ def run(cfg: dict, data_dir: str | None = None, prep_only: bool = False) -> dict
                 eq_col = loader_mod.filter_eq_column_name(spec["selectivity"], spec["mode"])
                 resid = spec.get("residual")
                 if system.kind == "pg_cubelet_native" and system.build_params.get("filter_column") != eq_col:
-                    # am/mod.rs's ambuild: at most ONE filter column per pg_cubelet
+                    # build_checks.rs (from ambuild): at most ONE filter column per pg_cubelet
                     # index, fixed at CREATE INDEX time -- this build wasn't
                     # made with this filter's column, so its equality qual
                     # can't be pushed into this index's scan key at all (it
