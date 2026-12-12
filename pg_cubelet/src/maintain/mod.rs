@@ -129,12 +129,18 @@ fn drift_from_counts(
     (inserted, total, drift_fraction)
 }
 
+/// `None` for an index of an older layout tag: no count of its
+/// metapage is decoded, and zeros would read as an empty, current
+/// index.
 pub(super) fn compute_drift(
     index: Index,
     meta: &metapage::MetaPage,
-) -> (i64, i64, f64) {
+) -> Option<(i64, i64, f64)> {
+    if meta.stored().has_older_tag() {
+        return None;
+    }
     let inserted = metapage::read_inserted_count_fresh(index);
-    drift_from_counts(meta.total_vectors, inserted)
+    Some(drift_from_counts(meta.total_vectors, inserted))
 }
 
 #[cfg(test)]

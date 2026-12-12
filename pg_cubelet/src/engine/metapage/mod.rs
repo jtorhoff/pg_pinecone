@@ -4,8 +4,10 @@
 //!
 //! **The layout tag is checked first**: a metapage's first 4 bytes
 //! are a `u32` tag, and only [`MetaPageRaw`] (`layout`, tag 4) is
-//! read. Anything else — the older tags 2 and 3, a corrupt page —
-//! is a clear `ERROR` naming REINDEX rather than a guess.
+//! decoded. An older tag ([`OLDER_TAGS`]; none yet) reads as needing
+//! a REINDEX with no other field decoded, like an older format.
+//! Anything else — pg_pinecone's tags 2 and 3, a corrupt page — is a
+//! clear `ERROR` naming REINDEX rather than a guess.
 //!
 //! ## Format version
 //!
@@ -136,9 +138,10 @@ impl Stored {
 
     /// Newer than this build reads.
     pub(crate) fn is_newer(self) -> bool {
-        !self.has_older_tag() && self.format > FORMAT_VERSION
-            || (self.format == FORMAT_VERSION
-                && self.layout > LAYOUT_VERSION)
+        !self.has_older_tag()
+            && (self.format > FORMAT_VERSION
+                || (self.format == FORMAT_VERSION
+                    && self.layout > LAYOUT_VERSION))
     }
 }
 
@@ -1012,17 +1015,21 @@ pub(crate) fn bump_inserted_on_page(
 }
 
 /// The current `inserted_since_build`, read from block 0 past the
-/// cache (see [`MetaPage::inserted_since_build`]). One page read;
-/// only the filtered scan's mode selection calls it, which reads the
-/// stats page uncached anyway.
+/// cache (see [`MetaPage::inserted_since_build`]). One page read,
+/// for the filtered scan's mode selection, which reads the stats
+/// page uncached anyway, and the drift readers.
 pub(crate) fn read_inserted_count_fresh(index: Index) -> u32 {
     let payload = read_payload(index);
     match tag_of(&payload) {
         META_TAG => {
             MetaPageRaw::decode(&payload).inserted_since_build
         }
-        // `read` raised for any other tag first.
-        _ => 0,
+        // Callers check `needs_reindex` first: `read` raised for an
+        // unknown tag, and an older tag's counter is not decoded.
+        // internal
+        other => error!(
+            "pg_cubelet: no inserted count in metapage layout {other}"
+        ),
     }
 }
 

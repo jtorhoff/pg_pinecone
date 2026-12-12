@@ -191,16 +191,17 @@ mod cubelet {
     /// current row count (`total`) and `drift_fraction =
     /// inserted_since_build / total`, the number
     /// `cubelet.schedule_maintenance`'s threshold compares against.
-    /// Errors if `idx` isn't a pg_cubelet index.
+    /// NULLs for an index of an older layout tag, whose counts are
+    /// not read. Errors if `idx` isn't a pg_cubelet index.
     #[pg_extern]
     fn index_drift(
         idx: PgRelation
     ) -> TableIterator<
         'static,
         (
-            name!(inserted_since_build, i64),
-            name!(total, i64),
-            name!(drift_fraction, f64),
+            name!(inserted_since_build, Option<i64>),
+            name!(total, Option<i64>),
+            name!(drift_fraction, Option<f64>),
         ),
     > {
         TableIterator::once(crate::maintain::index_drift(idx))

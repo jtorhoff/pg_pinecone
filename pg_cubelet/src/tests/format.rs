@@ -287,30 +287,114 @@ fn am_format_index_format_rejects_other_relations_and_unknown_pages()
     assert_eq!(am_format_of("am_fmt_misc_idx"), (None, false));
 }
 
-/// The older layout tags (2, 3) read as needing a REINDEX,
-/// with no field decoded: a scan refuses the index, VACUUM and the
-/// planner warn and go on, `reindex_native_indexes` lists and
-/// rebuilds it.
+/// An older layout tag (tag 1 in test builds) reads as needing a
+/// REINDEX, with no field decoded: scans and inserts refuse the
+/// index, the planner, VACUUM and the drift readers warn and go on
+/// (drift NULL, not zeros), `doctor` lists it for
+/// `reindex_native_indexes`, which rebuilds it.
 #[pg_test]
 fn am_format_an_older_layout_tag_needs_a_reindex() {
-    for (table, tag) in [("am_fmt_tag2", 2), ("am_fmt_tag3", 3)] {
-        let vectors = am_format_native(table, false);
-        let index = format!("{table}_idx");
-        let before = nearest_ids(table, &vectors[7], 10, false);
-        am_format_write(&index, 0, tag);
-        assert_eq!(am_format_of(&index), (Some(3), false), "{table}");
+    let table = "am_fmt_tag1";
+    let vectors = am_format_native(table, false);
+    let index = format!("{table}_idx");
+    let query = vector_literal(&vectors[7]);
+    let before = nearest_ids(table, &vectors[7], 10, false);
+    run_sql(&format!(
+        "SELECT cubelet.schedule_maintenance('{index}')"
+    ));
+    am_format_write(&index, 0, 1);
+    assert_eq!(am_format_of(&index), (Some(3), false));
 
-        let sql = format!(
-            r#"
-                SELECT id
-                FROM {table}
-                ORDER BY embedding <-> '{}'::VECTOR
-                LIMIT 3
-            "#,
-            vector_literal(&vectors[7])
+    let refused = |error: SqlError| {
+        assert_sql_error(
+            &error,
+            "55000",
+            &[&format!(
+                "pg_cubelet index '{index}' has older metapage \
+                 layout 1"
+            )],
         );
-        let (_, warnings) = capture_warnings(|| explain_lines(&sql));
-        nf_warns_to_reindex(&warnings, &index, "the planner");
+    };
+    let sql = format!(
+        r#"
+            SELECT id
+            FROM {table}
+            ORDER BY embedding <-> '{query}'::VECTOR
+            LIMIT 3
+        "#
+    );
+    let (_, warnings) = capture_warnings(|| explain_lines(&sql));
+    nf_warns_to_reindex(&warnings, &index, "the planner");
+    Spi::run("SET enable_seqscan = OFF").expect("force the index");
+    refused(sql_error(&sql));
+    Spi::run("SET enable_seqscan = on")
+        .expect("restore enable_seqscan");
+    refused(sql_error(&format!(
+        "INSERT INTO {table} (id, embedding) VALUES (9000, \
+         '{query}'::VECTOR)"
+    )));
+    run_sql(&format!(
+        "INSERT INTO {table} (id, embedding) VALUES (9001, NULL)"
+    ));
+    let (_, warnings) =
+        capture_warnings(|| vacuum_pass(&index, table, true));
+    nf_warns_to_reindex(&warnings, &index, "VACUUM");
+
+    let no_drift = "inserted_since_build IS NULL AND total IS NULL \
+                    AND drift_fraction IS NULL";
+    let (drift, warnings) = capture_warnings(|| {
+        Spi::get_one::<bool>(&format!(
+            "SELECT {no_drift} FROM cubelet.index_drift('{index}')"
+        ))
+    });
+    assert_eq!(drift.expect("index_drift"), Some(true));
+    nf_warns_to_reindex(&warnings, &index, "index_drift");
+    assert_eq!(
+        Spi::get_one::<bool>(&format!(
+            "SELECT bool_and({no_drift}) AND count(*) = 1 FROM \
+             cubelet.maintenance_status()"
+        ))
+        .expect("maintenance_status"),
+        Some(true)
+    );
+    let (status, detail, hint) =
+        doctor_check(&doctor_rows(), "index_format");
+    let hint = hint.unwrap_or_default();
+    assert!(
+        status == "fail"
+            && detail.contains(&format!("public.{index}"))
+            && hint.contains("reindex_native_indexes")
+            && !hint.contains("REINDEX INDEX"),
+        "{status}: {detail} / {hint}"
+    );
+
+    assert_eq!(
+        reindex_rows(false),
+        [(format!("public.{index}"), "rebuilt".to_string())]
+    );
+    assert_eq!(am_format_of(&index), (Some(3), true));
+    assert_eq!(nearest_ids(table, &vectors[7], 10, false), before);
+}
+
+/// pg_pinecone's layout tags (2, 3) are unknown: refused like a
+/// corrupt block 0, and not `reindex_native_indexes`' to rebuild.
+#[pg_test]
+fn am_format_pg_pinecone_layout_tags_are_unknown() {
+    let table = "am_fmt_pinecone";
+    let vectors = am_format_native(table, false);
+    let index = format!("{table}_idx");
+    let sql = format!(
+        r#"
+            SELECT id
+            FROM {table}
+            ORDER BY embedding <-> '{}'::VECTOR
+            LIMIT 3
+        "#,
+        vector_literal(&vectors[7])
+    );
+    for tag in [2, 3] {
+        am_format_write(&index, 0, tag);
+        assert_eq!(am_format_of(&index), (None, false), "tag {tag}");
         Spi::run("SET enable_seqscan = OFF")
             .expect("force the index");
         let error = sql_error(&sql);
@@ -319,25 +403,9 @@ fn am_format_an_older_layout_tag_needs_a_reindex() {
         assert_sql_error(
             &error,
             "55000",
-            &[&format!(
-                "pg_cubelet index '{index}' has older metapage \
-                 layout {tag}"
-            )],
+            &[&format!("index metapage has unknown version {tag}")],
         );
-        let (_, warnings) =
-            capture_warnings(|| vacuum_pass(&index, table, true));
-        nf_warns_to_reindex(&warnings, &index, "VACUUM");
-
-        assert_eq!(
-            reindex_rows(false),
-            [(format!("public.{index}"), "rebuilt".to_string())],
-            "{table}"
-        );
-        assert_eq!(am_format_of(&index), (Some(3), true), "{table}");
-        assert_eq!(
-            nearest_ids(table, &vectors[7], 10, false),
-            before
-        );
+        assert!(reindex_rows(true).is_empty(), "tag {tag}");
     }
 }
 
@@ -662,7 +730,7 @@ fn am_build_and_insert_tolerate_inf_overflow_vectors() {
 }
 
 /// A query vector engineered so the
-/// calibrated-Hamming distance ESTIMATE overflows to `Infinity -
+/// RaBitQ distance ESTIMATE overflows to `Infinity -
 /// Infinity` (NaN) for essentially every candidate must never
 /// abort the scan — `total_cmp` (not
 /// `partial_cmp().expect(...)`) sorts a NaN candidate to

@@ -561,7 +561,8 @@ pub(crate) fn maintenance_status() -> Vec<MaintenanceStatusRow> {
 }
 
 /// `(index_name, drift)` for `index_relid` — `drift = None` (and a
-/// `'<dropped:OID>'` name) if it no longer resolves.
+/// `'<dropped:OID>'` name) if it no longer resolves, and `None` for
+/// an older layout tag ([`compute_drift`]).
 fn live_drift(
     index_relid: pg_sys::Oid
 ) -> (String, Option<(i64, i64, f64)>) {
@@ -588,5 +589,5 @@ fn live_drift(
     let index = open.index();
     let meta = metapage::read(index);
     warn_if_offline(index, &meta, "maintenance_status");
-    (index.name(), Some(compute_drift(index, &meta)))
+    (index.name(), compute_drift(index, &meta))
 }

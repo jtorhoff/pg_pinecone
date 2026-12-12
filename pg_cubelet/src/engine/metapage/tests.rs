@@ -20,12 +20,13 @@ fn the_format_word_is_the_low_byte() {
     }
 }
 
-/// The older tags 2 and 3 read as older whatever their
+/// An older tag (tag 1 in test builds) reads as older whatever its
 /// format word says, never as newer.
 #[test]
 fn an_older_tag_reads_as_needing_a_reindex() {
-    for tag in OLDER_TAGS {
-        for word in [0, 3, 0x103, Stored::CURRENT.word(), 4] {
+    assert_eq!(OLDER_TAGS, [1]);
+    for &tag in OLDER_TAGS {
+        for word in [0, 3, 0x103, Stored::CURRENT.word(), 0x303, 4] {
             let stored = stored_of(&payload(tag, word), tag)
                 .expect("an older tag is known");
             assert!(
@@ -40,18 +41,20 @@ fn an_older_tag_reads_as_needing_a_reindex() {
         old_format_message(
             "docs_idx",
             Stored {
-                tag: 3,
+                tag: 1,
                 ..Stored::CURRENT
             }
         ),
-        "pg_cubelet index 'docs_idx' has older metapage layout 3 \
+        "pg_cubelet index 'docs_idx' has older metapage layout 1 \
          (this build reads 4): REINDEX it"
     );
 }
 
+/// pg_pinecone's tags 2 and 3 are unknown, like any tag no build of
+/// this extension lists.
 #[test]
 fn an_unknown_tag_has_no_format() {
-    for tag in [0, 1, 5, u32::MAX] {
+    for tag in [0, 2, 3, 5, u32::MAX] {
         let page = payload(tag, 2);
         assert_eq!(format_of(&page, tag), None);
     }

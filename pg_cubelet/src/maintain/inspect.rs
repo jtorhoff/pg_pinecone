@@ -48,12 +48,16 @@ fn require_readable(
 }
 
 /// Implements `cubelet.index_drift` (needs `SELECT`, see
-/// [`require_readable`]).
-pub(crate) fn index_drift(idx: PgRelation) -> (i64, i64, f64) {
+/// [`require_readable`]): NULLs for an older layout tag
+/// ([`compute_drift`]).
+pub(crate) fn index_drift(
+    idx: PgRelation
+) -> (Option<i64>, Option<i64>, Option<f64>) {
     let (open, meta) =
         require_native_index(&idx, "cubelet.index_drift");
     require_readable(&idx, "cubelet.index_drift");
-    compute_drift(open.index(), &meta)
+    let drift = compute_drift(open.index(), &meta);
+    (drift.map(|d| d.0), drift.map(|d| d.1), drift.map(|d| d.2))
 }
 
 /// Implements `cubelet.index_format`. Reads block 0 fresh without

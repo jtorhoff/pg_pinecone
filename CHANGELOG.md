@@ -9,10 +9,11 @@ pg_pinecone's history.
   `pg_cubelet`; access method `USING cubelet`; schema `cubelet`; settings `cubelet.*`; message prefix
   `pg_cubelet:`; default index name `<table>_<column>_cubelet_idx`. Operator class names are unchanged; the
   on-disk format is not: one metapage layout (tag 4, no `mode` byte) for filtered and unfiltered indexes,
-  and the list page layout below. A pg_pinecone index reads as needing a `REINDEX`. There is no
-  `ALTER EXTENSION UPDATE` from pg_pinecone: drop it and build the indexes again
-  ([runbook](docs/runbook.md#moving-from-pg_pinecone)). In-place upgrades start at 0.1.0; the next release
-  brings `pg_cubelet--0.1.0--<new>.sql`. Not affiliated with Pinecone Systems; see NOTICE.
+  and the list page layout below. A pg_pinecone index's metapage is an unknown version: every scan and
+  insert refuses it until a `REINDEX`. There is no `ALTER EXTENSION UPDATE` from pg_pinecone: drop it and
+  build the indexes again ([runbook](docs/runbook.md#moving-from-pg_pinecone)). In-place upgrades start at
+  0.1.0; the next release brings `pg_cubelet--0.1.0--<new>.sql`. Not affiliated with Pinecone Systems; see
+  NOTICE.
 - **Only the native engine.** pg_cubelet is the `cubelet` index access method (IVF lists of RaBitQ codes,
   built and queried in-process) and its maintenance. Not carried over from pg_pinecone: the document lane
   (`track_docs`, `search_docs`, `headline`, the ad-hoc document API and the rest),
@@ -48,11 +49,10 @@ pg_pinecone's history.
   (page layout 2), so an insert writes its record in place and WAL logs those bytes; before, it rewrote the
   page and logged an image of it. At 768 dimensions an insert writes about 4 KB of WAL instead of 10 KB, heap
   row included (between checkpoints the index's share falls from about 7 KB to under 1 KB). An index of
-  layout 1 (pg_pinecone 0.10 to 0.13, and pg_cubelet's development builds) is refused with `has format
-  version 3 with page layout 1 (this build reads layout 2): REINDEX it`; pg_pinecone's indexes are dropped
-  with it anyway (above).
+  layout 1 (pg_pinecone 0.10 to 0.13, and pg_cubelet's development builds) has an older metapage too, and
+  is refused with it (above).
 - **Clearer errors.** A heap vector whose dimension differs from the index's is 22000 (was XX002) and its
-  HINT names the row; an unknown mode, metric or filter-kind byte in the metapage is XX002 with a `REINDEX` hint
+  HINT names the row; an unknown metric or filter-kind byte in the metapage is XX002 with a `REINDEX` hint
   (was XX000); `create_index`'s missing-column errors and `CREATE INDEX` on a non-vector column get a HINT.
   The default index name is cut at 63 bytes, not characters.
 - **PostgreSQL 19.** Supported next to 17 and 18; the Dockerfile builds 19 by default. pgrx moves to 0.20.1
