@@ -718,10 +718,9 @@ pub(crate) fn old_format_message(
     }
 }
 
-const OLD_FORMAT_HINT: &str =
-    "indexes built by an older format or page layout are offline \
-     until REINDEX; cubelet.reindex_native_indexes() rebuilds them \
-     all";
+const OLD_FORMAT_HINT: &str = "indexes built by an older format \
+     or page layout are offline until REINDEX; \
+     cubelet.reindex_native_indexes() rebuilds them all";
 
 /// Raises `55000` for an index older than this build reads: its
 /// pages are in a layout this build cannot read (scans, inserts and

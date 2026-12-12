@@ -16,21 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Nightly rustfmt: rustfmt.toml wraps comments and strings. Pinned:
-      # the nightly-only options may format differently in a later one.
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-12-10
-          components: rustfmt
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo +nightly-2026-12-10 fmt --all -- --check
+      - run: cargo fmt --all -- --check
       # The pg_test files are include!d, which cargo fmt does not follow.
-      - run: rustfmt +nightly-2026-12-10 --edition 2024 --check pg_cubelet/src/tests/*.rs
+      - run: rustfmt --edition 2024 --check pg_cubelet/src/tests/*.rs
       # The bench crate is outside the workspace, so --all skips it.
-      - run: cargo +nightly-2026-12-10 fmt --manifest-path bench/vector/kernels/Cargo.toml -- --check
+      - run: cargo fmt --manifest-path bench/vector/kernels/Cargo.toml -- --check
       # Clippy needs a pgrx environment ($PGRX_HOME) to compile the extension; it runs in pgrx-tests.
 
       # error!() (XX000) is for marked internal errors only; see docs/contributing.md#errors.
