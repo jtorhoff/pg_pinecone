@@ -34,6 +34,24 @@ impl Reindexed {
     }
 }
 
+/// A schema-qualified index name quoted by `quote_ident`, safe to
+/// splice into `REINDEX INDEX`; only [`stale_native_indexes`] makes
+/// one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuotedName(String);
+
+impl QuotedName {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Takes `name` as already quoted.
+    #[cfg(feature = "pg_test")]
+    pub(crate) fn assume_quoted(name: &str) -> Self {
+        Self(name.to_string())
+    }
+}
+
 /// Implements `cubelet.reindex_native_indexes`: `REINDEX INDEX` of
 /// each index of an older format whose table the caller may REINDEX,
 /// as the caller, so each is the statement the caller could type.
@@ -45,8 +63,8 @@ pub(crate) fn reindex_native_indexes(
 
 /// The indexes [`reindex_native_indexes`] would rebuild, in name
 /// order. Rebuilds follow by minutes, so one can be gone by then.
-pub(crate) fn stale_native_indexes() -> Vec<String> {
-    let candidates: Vec<(pg_sys::Oid, String)> =
+pub(crate) fn stale_native_indexes() -> Vec<QuotedName> {
+    let candidates: Vec<(pg_sys::Oid, QuotedName)> =
         Spi::connect(|client| {
             client
                 .select(
@@ -87,15 +105,18 @@ pub(crate) fn stale_native_indexes() -> Vec<String> {
                                 "pg_cubelet: pg_class.oid is never \
                                  NULL",
                             ),
-                        row.get_by_name::<String, _>("name")
-                            .expect(
-                                "pg_cubelet: reindex_native_indexes \
-                                 name read failed",
-                            )
-                            .expect(
-                                "pg_cubelet: a quoted name is never \
-                                 NULL",
-                            ),
+                        QuotedName(
+                            row.get_by_name::<String, _>("name")
+                                .expect(
+                                    "pg_cubelet: \
+                                     reindex_native_indexes name \
+                                     read failed",
+                                )
+                                .expect(
+                                    "pg_cubelet: a quoted name is \
+                                     never NULL",
+                                ),
+                        ),
                     )
                 })
                 .collect()
@@ -128,7 +149,7 @@ pub(crate) fn stale_native_indexes() -> Vec<String> {
 /// end of the statement's transaction, so every rebuilt index stays
 /// locked until the call returns.
 pub(crate) fn rebuild_native_indexes(
-    names: Vec<String>,
+    names: Vec<QuotedName>,
     dry_run: bool,
 ) -> Vec<(String, Reindexed)> {
     let outcome = |name: &str| {
@@ -165,8 +186,8 @@ pub(crate) fn rebuild_native_indexes(
     names
         .into_iter()
         .map(|name| {
-            let done = outcome(&name);
-            (name, done)
+            let done = outcome(name.as_str());
+            (name.0, done)
         })
         .collect()
 }

@@ -143,8 +143,9 @@ pub(crate) struct Attribute {
 fn name_of(name: &pg_sys::NameData) -> String {
     let bytes = name.data.map(|c| c as u8);
     std::ffi::CStr::from_bytes_until_nul(&bytes)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .expect("pg_cubelet: a NameData is NUL-terminated") // internal
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The attribute a `pg_attribute` syscache tuple holds, `None` for

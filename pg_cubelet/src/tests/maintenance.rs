@@ -63,6 +63,34 @@ fn an_unknown_metapage_byte_is_a_corrupt_index_with_a_reindex_hint() {
     }
 }
 
+/// A metapage naming a filter column the index does not have is a
+/// corrupt index on insert, not rows indexed with a NULL filter
+/// value that filtered scans then miss.
+#[pg_test]
+fn an_insert_refuses_a_filter_column_the_index_lacks() {
+    let vectors = am_format_native("meta_no_filter", false);
+    let index = "meta_no_filter_idx";
+    {
+        let rel_open = open_index_oid(am_format_oid(index));
+        // 2: an int4 filter column.
+        crate::engine::metapage::test_write_filter_kind(
+            rel_open.index(),
+            2,
+        );
+    }
+    let error = sql_error(&format!(
+        "INSERT INTO meta_no_filter (id, embedding) VALUES (9000, \
+         '{}'::VECTOR)",
+        vector_literal(&vectors[0])
+    ));
+    assert_sql_error(
+        &error,
+        "XX002",
+        &["a filter column on an index of 1 column"],
+    );
+    assert_sql_hint(&error, "REINDEX INDEX");
+}
+
 /// A heap row whose vector has another dimension than the index
 /// is 22000, and the hint's ctid selects the row even after a
 /// HOT update moved it off the index entry's TID.

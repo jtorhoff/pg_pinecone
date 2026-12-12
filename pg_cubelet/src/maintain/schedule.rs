@@ -163,7 +163,9 @@ pub(crate) fn schedule_maintenance(
     idx: PgRelation,
     drift_threshold: f64,
 ) {
-    require_native_index(&idx, "cubelet.schedule_maintenance");
+    // Any pg_cubelet index, offline included (it warns).
+    let _ =
+        require_native_index(&idx, "cubelet.schedule_maintenance");
     require_table_owner(&idx, "cubelet.schedule_maintenance");
     if !(drift_threshold > 0.0 && drift_threshold <= 1.0) {
         errors::invalid(format!(
@@ -245,11 +247,14 @@ fn candidates() -> Vec<Candidate> {
     })
 }
 
-struct AttemptResult {
-    reindexed: bool,
-    drift_fraction: Option<f64>,
-    gone: bool,
-    error: Option<String>,
+/// How one `_maintenance_attempt` call ended.
+enum Attempt {
+    /// The index was dropped since it was scheduled.
+    Gone,
+    /// The drift check or the REINDEX raised this message.
+    Failed(String),
+    /// Checked; `drift` is NULL when the index can't report one.
+    Checked { reindexed: bool, drift: Option<f64> },
 }
 
 /// Whether the index is offline (an older format). A gone index is
@@ -263,7 +268,7 @@ fn is_offline(index_relid: pg_sys::Oid) -> bool {
 fn attempt(
     index_relid: pg_sys::Oid,
     drift_threshold: f64,
-) -> AttemptResult {
+) -> Attempt {
     // Drift 1.0 reaches any threshold: a REINDEX is the only way back
     // online.
     let drift_threshold = if is_offline(index_relid) {
@@ -286,7 +291,22 @@ fn attempt(
             "pg_cubelet: _maintenance_attempt unexpectedly returned \
              no rows",
         );
-        AttemptResult {
+        let gone = row
+            .get_by_name::<bool, _>("gone")
+            .expect(
+                "pg_cubelet: maintenance attempt gone query failed",
+            )
+            .expect("pg_cubelet: maintenance attempt gone is NULL");
+        if gone {
+            return Attempt::Gone;
+        }
+        let error = row.get_by_name::<String, _>("error").expect(
+            "pg_cubelet: maintenance attempt error query failed",
+        );
+        if let Some(message) = error {
+            return Attempt::Failed(message);
+        }
+        Attempt::Checked {
             reindexed: row
                 .get_by_name::<bool, _>("reindexed")
                 .expect(
@@ -297,25 +317,12 @@ fn attempt(
                     "pg_cubelet: maintenance attempt reindexed \
                      unexpectedly NULL",
                 ),
-            drift_fraction: row
+            drift: row
                 .get_by_name::<f64, _>("drift_fraction")
                 .expect(
                     "pg_cubelet: maintenance attempt drift_fraction \
                      query failed",
                 ),
-            gone: row
-                .get_by_name::<bool, _>("gone")
-                .expect(
-                    "pg_cubelet: maintenance attempt gone query \
-                     failed",
-                )
-                .expect(
-                    "pg_cubelet: maintenance attempt gone \
-                     unexpectedly NULL",
-                ),
-            error: row.get_by_name::<String, _>("error").expect(
-                "pg_cubelet: maintenance attempt error query failed",
-            ),
         }
     })
 }
@@ -395,12 +402,12 @@ fn record_failure(
 fn record_success(
     index_relid: pg_sys::Oid,
     reindexed: bool,
-    drift_fraction: f64,
+    drift: Option<f64>,
 ) {
-    let drift_fraction = if reindexed {
-        0.0
+    let drift = if reindexed {
+        Some(0.0)
     } else {
-        drift_fraction
+        drift
     };
     Spi::run_with_args(
         r#"
@@ -415,11 +422,7 @@ fn record_success(
             WHERE
                 index_relid::OID = $1::OID
         "#,
-        &[
-            index_relid.into(),
-            drift_fraction.into(),
-            reindexed.into(),
-        ],
+        &[index_relid.into(), drift.into(), reindexed.into()],
     )
     .expect("pg_cubelet: maintenance success record update failed");
 }
@@ -432,22 +435,18 @@ pub(crate) fn run_round() -> u32 {
     }
     let mut reindexed = 0u32;
     for c in candidates() {
-        let result = attempt(c.index_relid, c.drift_threshold);
-        if result.gone {
-            purge_gone(c.index_relid);
-            continue;
-        }
-        if let Some(err) = result.error {
-            record_failure(c.index_relid, &err);
-            continue;
-        }
-        record_success(
-            c.index_relid,
-            result.reindexed,
-            result.drift_fraction.unwrap_or(0.0),
-        );
-        if result.reindexed {
-            reindexed += 1;
+        match attempt(c.index_relid, c.drift_threshold) {
+            Attempt::Gone => purge_gone(c.index_relid),
+            Attempt::Failed(message) => {
+                record_failure(c.index_relid, &message)
+            }
+            Attempt::Checked {
+                reindexed: rebuilt,
+                drift,
+            } => {
+                record_success(c.index_relid, rebuilt, drift);
+                reindexed += u32::from(rebuilt);
+            }
         }
     }
     reindexed
@@ -587,7 +586,7 @@ fn live_drift(
         return (format!("<dropped:{index_relid}>"), None);
     };
     let index = open.index();
-    let meta = metapage::read(index);
+    let meta = metapage::read_or_older_tag(index);
     warn_if_offline(index, &meta, "maintenance_status");
     (index.name(), compute_drift(index, &meta))
 }

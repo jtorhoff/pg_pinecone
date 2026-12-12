@@ -212,7 +212,7 @@ unsafe extern "C-unwind" fn validate_calibration_queries(
     if !text.trim().is_empty()
         && let Err(problem) = crate::calibration_queries::parse(&text)
     {
-        problem.raise(false);
+        problem.error();
     }
 }
 

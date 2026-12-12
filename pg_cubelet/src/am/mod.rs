@@ -167,6 +167,9 @@ unsafe extern "C-unwind" fn ambuildempty(index: pg_sys::Relation) {
         // flat index.
         let idx = Index::from_raw(index);
         let meta = metapage::read(idx);
+        // `..meta` below: a page this build only refuses must not be
+        // stamped current.
+        debug_assert!(!meta.needs_reindex());
         metapage::write_init_fork_direct(
             idx,
             &MetaPage {
@@ -215,15 +218,22 @@ unsafe extern "C-unwind" fn aminsert(
         }
         let idx = Index::from_raw(index);
         let meta = metapage::read(idx);
+        refuse_unservable(idx, &meta);
         let columns = (*(*index).rd_att).natts as usize;
+        if meta.has_filter() && columns < 2 {
+            crate::errors::corrupt!(
+                idx,
+                "pg_cubelet: corrupt metapage — a filter column on an \
+                 index of {columns} column"
+            );
+        }
         let row = IndexRow::from_raw(
             (*heap).rd_id,
             *heap_tid,
             std::slice::from_raw_parts(values, columns),
             std::slice::from_raw_parts(isnull, columns),
-            meta.has_filter().then_some(meta.filter_kind),
+            meta.filter(),
         );
-        refuse_unservable(idx, &meta);
         let decode = || {
             let Some(vector) = row.vector_or_else(|malformed| {
                 let table = crate::pg::relation_name((*heap).rd_id)
@@ -284,11 +294,13 @@ unsafe extern "C-unwind" fn ambulkdelete(
     unsafe {
         let stats = ensure_stats(stats);
         let index = Index::from_raw((*info).index);
-        let meta = metapage::read(index);
-        if meta.needs_reindex() {
-            metapage::warn_old_format(index, meta.stored());
-            return stats;
-        }
+        let meta = match metapage::read_or_older_tag(index) {
+            Ok(meta) if !meta.needs_reindex() => meta,
+            Ok(meta) => {
+                return skip_offline(index, meta.stored(), stats);
+            }
+            Err(stored) => return skip_offline(index, stored, stats),
+        };
         // Postgres always passes a callback here (only cleanup omits
         // it); without one there is nothing to purge.
         let Some(callback_fn) = callback else {
@@ -299,10 +311,28 @@ unsafe extern "C-unwind" fn ambulkdelete(
             &meta,
             guarded_callback(callback_fn, callback_state),
         );
+        (*stats).num_pages = index.n_blocks();
         (*stats).num_index_tuples = sweep.live as f64;
         (*stats).tuples_removed = sweep.dead as f64;
         stats
     }
+}
+
+/// An offline index's VACUUM: a WARNING, and `stats` marked estimated
+/// so VACUUM keeps the index's `pg_class` statistics rather than
+/// writing the zeros of a sweep that did not run.
+///
+/// # Safety
+/// `stats` is a valid, writable `IndexBulkDeleteResult`.
+unsafe fn skip_offline(
+    index: Index,
+    stored: metapage::Stored,
+    stats: *mut pg_sys::IndexBulkDeleteResult,
+) -> *mut pg_sys::IndexBulkDeleteResult {
+    metapage::warn_old_format(index, stored);
+    // SAFETY: the caller's.
+    unsafe { (*stats).estimated_count = true };
+    stats
 }
 
 /// Postgres's bulk-delete `callback` as the sweep calls it: through
@@ -336,13 +366,16 @@ unsafe extern "C-unwind" fn amvacuumcleanup(
     // SAFETY: Postgres hands `amvacuumcleanup` its vacuum info and
     // its stats or NULL.
     unsafe {
-        // Cleanup does nothing, but says once per VACUUM that it
-        // skips an offline index (`peek` never raises).
+        // Cleanup does nothing. NULL `stats`: no bulk-delete ran, so
+        // nothing warned yet for an offline index (`peek` never
+        // raises); returning NULL keeps the index's statistics.
         let index = Index::from_raw((*info).index);
-        if let Some(format) = metapage::stale_native_format(index) {
+        if stats.is_null()
+            && let Some(format) = metapage::stale_native_format(index)
+        {
             metapage::warn_old_format(index, format);
         }
-        ensure_stats(stats)
+        stats
     }
 }
 

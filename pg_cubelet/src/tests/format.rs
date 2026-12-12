@@ -262,6 +262,105 @@ fn am_format_newer_native_index_is_refused_until_reindex() {
     .expect("insert after REINDEX");
 }
 
+/// A newer page layout is refused before any field is read: a
+/// metric code the newer build added is 55000 "REINDEX it", not a
+/// corrupt index.
+#[pg_test]
+fn am_format_a_newer_layout_is_refused_before_its_fields_are_read() {
+    let table = "am_fmt_newer_layout";
+    let vectors = am_format_native(table, false);
+    let index = format!("{table}_idx");
+    am_format_set(&index, 3 | 3 << 8);
+    // The metric, flat, filter-kind and pad bytes.
+    am_format_write(&index, 4, 0xFF);
+    Spi::run("SET enable_seqscan = OFF").expect("force the index");
+    let error = sql_error(&format!(
+        "SELECT id FROM {table} ORDER BY embedding <-> '{}'::VECTOR \
+         LIMIT 3",
+        vector_literal(&vectors[7])
+    ));
+    Spi::run("SET enable_seqscan = on")
+        .expect("restore enable_seqscan");
+    assert_sql_error(
+        &error,
+        "55000",
+        &["format version 3 with page layout 3", "REINDEX it"],
+    );
+}
+
+/// `(num_pages, estimated_count)` of one `ambulkdelete` pass over
+/// `index` that kills nothing, and whether `amvacuumcleanup` without
+/// one returns no stats.
+fn vacuum_stats(
+    index: &str,
+    heap: &str,
+) -> (u32, bool, bool) {
+    unsafe extern "C-unwind" fn keep(
+        _tid: *mut pg_sys::ItemPointerData,
+        _state: *mut std::ffi::c_void,
+    ) -> bool {
+        false
+    }
+    const LOCK: pg_sys::LOCKMODE =
+        pg_sys::RowExclusiveLock as pg_sys::LOCKMODE;
+    // SAFETY: as `vacuum_pass`.
+    unsafe {
+        let index_rel =
+            pg_sys::index_open(am_format_oid(index), LOCK);
+        let heap_rel = pg_sys::table_open(am_format_oid(heap), LOCK);
+        let mut info: pg_sys::IndexVacuumInfo = std::mem::zeroed();
+        info.index = index_rel;
+        info.heaprel = heap_rel;
+        info.message_level = pg_sys::DEBUG1 as i32;
+        let stats = pg_sys::index_bulk_delete(
+            &mut info,
+            std::ptr::null_mut(),
+            Some(keep),
+            std::ptr::null_mut(),
+        );
+        let swept = ((*stats).num_pages, (*stats).estimated_count);
+        let cleaned = pg_sys::index_vacuum_cleanup(
+            &mut info,
+            std::ptr::null_mut(),
+        );
+        pg_sys::table_close(heap_rel, LOCK);
+        pg_sys::index_close(index_rel, LOCK);
+        (swept.0, swept.1, cleaned.is_null())
+    }
+}
+
+/// VACUUM keeps an index's `pg_class` statistics true: a sweep
+/// reports the index's pages, a cleanup with no sweep reports
+/// nothing, and an offline index's sweep is marked estimated (and
+/// warns once, not again at cleanup).
+#[pg_test]
+fn am_format_vacuum_keeps_the_index_statistics() {
+    let table = "am_fmt_vacstats";
+    am_format_native(table, false);
+    let index = format!("{table}_idx");
+    let pages = Spi::get_one::<i64>(&format!(
+        "SELECT pg_relation_size('{index}') / \
+         current_setting('block_size')::int"
+    ))
+    .expect("size")
+    .expect("a size");
+    assert_eq!(
+        vacuum_stats(&index, table),
+        (pages as u32, false, true)
+    );
+
+    am_format_set(&index, 2);
+    let (_, estimated, cleaned) = vacuum_stats(&index, table);
+    assert!(estimated && cleaned);
+    let (_, warnings) =
+        capture_warnings(|| vacuum_pass(&index, table, true));
+    assert_eq!(
+        warnings.iter().filter(|w| w.contains(&index)).count(),
+        1,
+        "{warnings:?}"
+    );
+}
+
 /// `index_format` takes a pg_cubelet index only, and reports a
 /// block 0 it does not know as NULL.
 #[pg_test]
@@ -1123,8 +1222,10 @@ fn native_format_reindex_native_indexes_skips_an_index_dropped_after_the_listing
         am_format_set(&format!("{table}_idx"), 2);
     }
     let listed = crate::maintain::reindex::stale_native_indexes();
+    let names: Vec<&str> =
+        listed.iter().map(|name| name.as_str()).collect();
     assert_eq!(
-        listed,
+        names,
         [
             "public.nf_gone_a_idx",
             "public.nf_gone_b_idx",
@@ -1167,9 +1268,12 @@ fn native_format_reindex_native_indexes_raises_what_is_not_a_vanished_index()
     )
     .expect("create table");
 
+    let name = crate::maintain::reindex::QuotedName::assume_quoted(
+        "public.nf_not_an_index",
+    );
     let outcome: Result<(), String> = PgTryBuilder::new(|| {
         crate::maintain::reindex::rebuild_native_indexes(
-            vec!["public.nf_not_an_index".to_string()],
+            vec![name.clone()],
             false,
         );
         Ok(())

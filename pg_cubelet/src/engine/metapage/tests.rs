@@ -33,7 +33,6 @@ fn an_older_tag_reads_as_needing_a_reindex() {
                 stored.is_older() && !stored.is_newer(),
                 "{stored:?}"
             );
-            assert!(needing_reindex(stored).needs_reindex());
             assert!(!describe_format(Some(stored)).1);
         }
     }

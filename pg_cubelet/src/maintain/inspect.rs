@@ -4,7 +4,9 @@
 
 use pgrx::{PgRelation, prelude::*};
 
-use super::{compute_drift, open_native, require_native_index};
+use super::{
+    compute_drift, open_native, require_native_index, warn_if_offline,
+};
 use crate::{engine::metapage, errors, pg};
 
 /// Requires `SELECT` on `idx`'s table: these readers compute from the
@@ -87,7 +89,12 @@ pub(crate) fn index_calibration(
 ) {
     let open = open_native(&idx, "cubelet.index_calibration");
     require_readable(&idx, "cubelet.index_calibration");
-    let report = metapage::read(open.index()).calibration_report();
+    let meta = metapage::read_or_older_tag(open.index());
+    warn_if_offline(open.index(), &meta, "cubelet.index_calibration");
+    let report = meta
+        .map_or(metapage::CalibrationReport::NONE, |meta| {
+            meta.calibration_report()
+        });
     (
         report.nprobe,
         report.pool,

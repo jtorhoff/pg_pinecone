@@ -6,14 +6,16 @@ use pgrx::prelude::*;
 use crate::engine::{
     buffer::{Index, OpenIndex},
     filter::FilterKind,
-    metapage::{self, MetaPage},
+    metapage,
 };
 use crate::gucs;
 
 /// What `amcostestimate` needs of the planner's index path, read
 /// once; [`PlannedPath::key_value`] and
-/// [`PlannedPath::pages_fetched`] go back to the planner's state.
-pub(super) struct PlannedPath {
+/// [`PlannedPath::pages_fetched`] go back to the planner's state,
+/// which `'a` keeps it from outliving.
+pub(super) struct PlannedPath<'a> {
+    planner: std::marker::PhantomData<&'a pg_sys::PlannerInfo>,
     root: *mut pg_sys::PlannerInfo,
     path: *mut pg_sys::IndexPath,
     /// The path has an order-by operator: without one it is a bare
@@ -28,9 +30,10 @@ pub(super) struct PlannedPath {
     index_pages: f64,
 }
 
-impl PlannedPath {
+impl<'a> PlannedPath<'a> {
     /// # Safety
-    /// `root` and `path` are what Postgres handed `amcostestimate`.
+    /// `root` and `path` are what Postgres handed `amcostestimate`,
+    /// valid for `'a`.
     unsafe fn from_raw(
         root: *mut pg_sys::PlannerInfo,
         path: *mut pg_sys::IndexPath,
@@ -41,6 +44,7 @@ impl PlannedPath {
             let rel = (*indexinfo).rel;
             let pushed_key = !(*path).indexclauses.is_null();
             PlannedPath {
+                planner: std::marker::PhantomData,
                 root,
                 path,
                 has_order_by: !(*path).indexorderbys.is_null(),
@@ -108,7 +112,7 @@ pub(super) enum Priced {
 /// Disabled for `cubelet.am_enabled = off`, a zero-block index and a
 /// path without an order-by operator; `ambeginscan` refuses such a
 /// scan if every other path is disabled too.
-fn price(path: &PlannedPath) -> Priced {
+fn price(path: &PlannedPath<'_>) -> Priced {
     if !gucs::AM_ENABLED.get() || !path.has_order_by {
         return Priced::Disabled;
     }
@@ -123,11 +127,11 @@ fn price(path: &PlannedPath) -> Priced {
         // No metapage yet (mid-DDL): never guess.
         return Priced::Disabled;
     }
-    let meta = metapage::read(index);
-    if meta.needs_reindex() {
-        warn_unservable_once(index, &meta);
-        return Priced::Offline;
-    }
+    let meta = match metapage::read_or_older_tag(index) {
+        Ok(meta) if !meta.needs_reindex() => meta,
+        Ok(meta) => return offline(index, meta.stored()),
+        Err(stored) => return offline(index, stored),
+    };
     let planned =
         (path.pushed_key && meta.has_filter() && !meta.is_flat)
             .then(|| path.key_value())
@@ -147,11 +151,9 @@ fn price(path: &PlannedPath) -> Priced {
     );
     let inputs = crate::engine::cost::inputs(
         &meta,
-        path.planner_rows,
+        &plan,
         path.heap_pages as f64,
         path.pages_fetched(plan.rescored_rows),
-        plan.pool,
-        plan.nprobe,
     );
     let (startup, total, pages) = crate::engine::cost::estimate(
         &inputs,
@@ -285,10 +287,11 @@ unsafe fn planned_key_value(
 
 /// The planner's WARNING for an offline index: once per backend and
 /// index (the planner asks many times per statement).
-fn warn_unservable_once(
+/// [`Priced::Offline`], warning once per backend and index.
+fn offline(
     index: Index,
-    meta: &MetaPage,
-) {
+    stored: metapage::Stored,
+) -> Priced {
     use std::{cell::RefCell, collections::HashSet};
     thread_local! {
         static WARNED: RefCell<HashSet<u32>> =
@@ -298,6 +301,7 @@ fn warn_unservable_once(
         warned.insert(index.oid().to_u32())
     });
     if first {
-        metapage::warn_old_format(index, meta.stored())
+        metapage::warn_old_format(index, stored)
     }
+    Priced::Offline
 }

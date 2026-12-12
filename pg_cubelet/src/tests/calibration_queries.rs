@@ -1171,11 +1171,11 @@ fn native_calib_queries_draw_checks_the_owner_and_not_the_current_user()
     match call(Some("public.calq_lonely_q"), false) {
         Draw::Drawn(drawn) => {
             assert_eq!(
-                drawn.vectors.len(),
+                drawn.vectors().len(),
                 80,
                 "with the privilege the table is read"
             );
-            assert_eq!(drawn.table, "public.calq_lonely_q");
+            assert_eq!(drawn.table(), "public.calq_lonely_q");
         }
         _ => panic!("expected the table's queries"),
     }
@@ -1428,7 +1428,7 @@ fn native_calib_queries_vectors_arrive_intact_and_the_lock_ends_with_the_read()
             .collect()
     });
     let mut got: Vec<Vec<u32>> =
-        drawn.vectors.iter().map(|v| bits(v)).collect();
+        drawn.vectors().iter().map(|v| bits(v)).collect();
     got.sort();
     want.sort();
     assert_eq!(got.len(), 120);

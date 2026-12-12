@@ -217,6 +217,12 @@ impl MetaPage {
         self.filter_kind != FilterKind::None
     }
 
+    /// The filter column's kind; `None` for an unfiltered index, never
+    /// `Some(FilterKind::None)`.
+    pub(crate) fn filter(&self) -> Option<FilterKind> {
+        self.has_filter().then_some(self.filter_kind)
+    }
+
     /// An index of an older format or page layout: its pages are
     /// ones this build cannot read, so it is offline until REINDEX.
     pub(crate) fn needs_reindex(&self) -> bool {
@@ -389,6 +395,22 @@ pub(crate) struct CalibrationReport {
     pub(crate) queries_count: i32,
 }
 
+impl CalibrationReport {
+    /// Nothing in force, nothing measured: an older layout tag.
+    pub(crate) const NONE: CalibrationReport = CalibrationReport {
+        nprobe: None,
+        pool: None,
+        calib_nprobe: None,
+        calib_pool: None,
+        calib_recall: None,
+        calib_samples: 0,
+        target_recall: None,
+        calib_reached: None,
+        queries_source: None,
+        queries_count: 0,
+    };
+}
+
 impl MetaPage {
     pub(crate) fn calibration_report(&self) -> CalibrationReport {
         let serves_defaults = !self.is_flat && !self.needs_reindex();
@@ -434,27 +456,35 @@ pub(crate) fn native_codec(dim: u32) -> (u32, u32, u32) {
 }
 
 /// Reads and validates block 0 (module docs). Cached per relcache
-/// lifetime ([`super::cache`]): only a rebuild changes it.
+/// lifetime ([`super::cache`]): only a rebuild changes it. An older
+/// layout tag raises 55000 ([`refuse_old_format`]); a reader that
+/// answers for an offline index uses [`read_or_older_tag`].
 pub(crate) fn read(index: Index) -> MetaPage {
+    read_or_older_tag(index)
+        .unwrap_or_else(|stored| refuse_old_format(index, stored))
+}
+
+/// [`read`], or for an older layout tag `Err` with what block 0
+/// stores: no other field of it is decoded, so there is no
+/// [`MetaPage`] to misread. Not cached: such an index is rebuilt, not
+/// read.
+pub(crate) fn read_or_older_tag(
+    index: Index
+) -> Result<MetaPage, Stored> {
     if let Some(meta) = super::cache::meta(index) {
-        return meta;
+        return Ok(meta);
     }
     {
         let payload = read_payload(index);
         let version = tag_of(&payload);
-
-        // A newer format is refused before any field is read.
         let stored = stored_of(&payload, version)
             .unwrap_or(Stored::from_word(version, 0));
-        // An older tag's page is decoded no further: it only needs a
-        // REINDEX.
         if stored.has_older_tag() {
-            let meta = needing_reindex(stored);
-            super::cache::put_meta(index, meta);
-            return meta;
+            return Err(stored);
         }
-        let format = stored.format;
-        if format > FORMAT_VERSION {
+        // A newer format or page layout is refused before any field
+        // is read: its codes may be ones this build does not know.
+        if stored.is_newer() {
             refuse_format(index, stored);
         }
 
@@ -480,7 +510,7 @@ pub(crate) fn read(index: Index) -> MetaPage {
                     heap_attnum: raw.heap_attnum as i16,
                     dim: raw.dim,
                     n_lists: raw.n_lists,
-                    format,
+                    format: stored.format,
                     layout: stored.layout,
                     rotation_rounds: raw.rotation_rounds,
                     bq_bits: raw.bq_bits,
@@ -519,9 +549,6 @@ pub(crate) fn read(index: Index) -> MetaPage {
                 .raise();
             }
         };
-        if stored.is_newer() {
-            refuse_format(index, stored);
-        }
 
         // Every reader trusts `dim`, `n_lists` and the codec for
         // sizes and offsets; a corrupt page (`n_lists = u32::MAX`)
@@ -530,7 +557,7 @@ pub(crate) fn read(index: Index) -> MetaPage {
         validate_untrusted_fields(index, &result);
 
         super::cache::put_meta(index, result);
-        result
+        Ok(result)
     }
 }
 
@@ -625,40 +652,6 @@ fn stored_of(
     (tag == META_TAG || OLDER_TAGS.contains(&tag)).then(|| {
         Stored::from_word(tag, word_at(payload, FORMAT_OFFSET))
     })
-}
-
-/// What [`read`] returns for an older tag's metapage: `stored`, and
-/// no field of the page, which this build does not decode.
-fn needing_reindex(stored: Stored) -> MetaPage {
-    MetaPage {
-        tag: stored.tag,
-        metric: Metric::L2,
-        is_flat: true,
-        heap_attnum: 0,
-        dim: 0,
-        n_lists: 0,
-        format: stored.format,
-        layout: stored.layout,
-        rotation_rounds: 0,
-        bq_bits: 0,
-        code_bits: 0,
-        rescore_multiplier: 0,
-        small_n_threshold: 0,
-        calib_nprobe: 0,
-        calib_pool: 0,
-        calib_samples: 0,
-        calib_reached: false,
-        calib_recall: 0.0,
-        calib_queries: QueriesSource::Rows,
-        target_recall: 0.0,
-        total_vectors: 0,
-        seed: 0,
-        centroid_dir_start: INVALID_BLOCK,
-        filter_kind: FilterKind::None,
-        filter_heap_attnum: 0,
-        stats_start: INVALID_BLOCK,
-        inserted_since_build: 0,
-    }
 }
 
 #[cfg(test)]

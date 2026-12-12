@@ -311,8 +311,7 @@ pub(crate) struct IndexRow<'a> {
 
 impl IndexRow<'_> {
     /// `values` and `isnull` hold the vector column and, with
-    /// `filter`, the filter column; a slice too short for it reads as
-    /// a NULL filter value.
+    /// `filter` (never `Some(FilterKind::None)`), the filter column.
     ///
     /// # Safety
     /// A non-NULL `values[0]` is a `vector` Datum and a non-NULL
@@ -324,12 +323,20 @@ impl IndexRow<'_> {
         isnull: &[bool],
         filter: Option<FilterKind>,
     ) -> Self {
-        let wanted = if filter.is_some() {
+        let columns = if filter.is_some() {
             2
         } else {
             1
         };
-        let columns = wanted.min(values.len()).min(isnull.len());
+        // internal: every caller sizes the slices by the index's
+        // columns, and `aminsert` refuses a metapage that disagrees.
+        assert!(
+            values.len() >= columns
+                && isnull.len() >= columns
+                && filter != Some(FilterKind::None),
+            "pg_cubelet: an index row of {} columns for {filter:?}",
+            values.len().min(isnull.len())
+        );
         let mut row = IndexRow {
             table,
             tid,

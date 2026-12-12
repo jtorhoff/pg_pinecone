@@ -34,7 +34,7 @@ use super::{
     scan::ASSUMED_TOP_K,
     stats::FilterStats,
 };
-use crate::calibration_queries::{self, Draw, Drawn};
+use crate::calibration_queries::{self, Drawn};
 
 /// The optional filter key column (`CREATE INDEX ... USING cubelet
 /// (embedding <opclass>, tenant_id)`), validated before the build.
@@ -248,7 +248,7 @@ pub(crate) unsafe fn build_index(
         }
         (None, QueriesSource::Rows)
     } else {
-        match calibration_queries::draw(
+        let draw = calibration_queries::draw(
             opts.calibration_queries.as_deref(),
             heap_id,
             owner,
@@ -257,11 +257,9 @@ pub(crate) unsafe fn build_index(
             seed,
             calibrate::query_sample_size(total),
             rebuild,
-        ) {
-            Draw::Unset => (None, QueriesSource::Rows),
-            Draw::Fallback => (None, QueriesSource::Fallback),
-            Draw::Drawn(drawn) => (Some(drawn), QueriesSource::Table),
-        }
+        );
+        let source = draw.source();
+        (draw.into_drawn(), source)
     };
     let n_lists_requested = if opts.n_lists == 0 {
         kmeans::default_n_lists(total)
@@ -467,7 +465,7 @@ fn calibrate_defaults(
     let outcome = match drawn {
         Some(drawn) => {
             let queries: Vec<&[f32]> =
-                drawn.vectors.iter().map(Vec::as_slice).collect();
+                drawn.vectors().iter().map(Vec::as_slice).collect();
             calibrate::calibrate_on(
                 &built, &settings, &queries, &interrupt,
             )
@@ -478,7 +476,11 @@ fn calibrate_defaults(
     let (target, n_lists) = (opts.target_recall, km.centroids.len());
     let sample = match drawn {
         Some(drawn) => {
-            format!("{} queries of {}", outcome.samples, drawn.table)
+            format!(
+                "{} queries of {}",
+                outcome.samples,
+                drawn.table()
+            )
         }
         None => format!("{} sample queries", outcome.samples),
     };

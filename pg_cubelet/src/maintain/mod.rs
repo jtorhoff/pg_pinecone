@@ -80,13 +80,18 @@ pub(super) fn open_native(
         })
 }
 
+/// What these readers get from block 0: the metapage, or for an
+/// older layout tag only what it stores
+/// (`metapage::read_or_older_tag`).
+pub(super) type Meta = Result<metapage::MetaPage, metapage::Stored>;
+
 /// [`open_native`] and the metapage, warning if the index is offline.
 pub(super) fn require_native_index(
     idx: &PgRelation,
     func: &'static str,
-) -> (OpenIndex, metapage::MetaPage) {
+) -> (OpenIndex, Meta) {
     let open = open_native(idx, func);
-    let meta = metapage::read(open.index());
+    let meta = metapage::read_or_older_tag(open.index());
     warn_if_offline(open.index(), &meta, func);
     (open, meta)
 }
@@ -96,7 +101,7 @@ pub(super) fn require_native_index(
 /// every round.
 pub(super) fn warn_if_offline(
     index: Index,
-    meta: &metapage::MetaPage,
+    meta: &Meta,
     site: &'static str,
 ) {
     use std::{cell::RefCell, collections::HashSet};
@@ -104,12 +109,16 @@ pub(super) fn warn_if_offline(
         static WARNED: RefCell<HashSet<(u32, &'static str)>> =
             RefCell::new(HashSet::new());
     }
-    if meta.needs_reindex()
+    let stored = match meta {
+        Ok(meta) => meta.stored(),
+        Err(stored) => *stored,
+    };
+    if stored.is_older()
         && WARNED.with_borrow_mut(|w| {
             w.insert((index.oid().to_u32(), site))
         })
     {
-        metapage::warn_old_format(index, meta.stored());
+        metapage::warn_old_format(index, stored);
     }
 }
 
@@ -130,15 +139,12 @@ fn drift_from_counts(
 }
 
 /// `None` for an index of an older layout tag: no count of its
-/// metapage is decoded, and zeros would read as an empty, current
-/// index.
+/// metapage is decoded.
 pub(super) fn compute_drift(
     index: Index,
-    meta: &metapage::MetaPage,
+    meta: &Meta,
 ) -> Option<(i64, i64, f64)> {
-    if meta.stored().has_older_tag() {
-        return None;
-    }
+    let meta = meta.as_ref().ok()?;
     let inserted = metapage::read_inserted_count_fresh(index);
     Some(drift_from_counts(meta.total_vectors, inserted))
 }

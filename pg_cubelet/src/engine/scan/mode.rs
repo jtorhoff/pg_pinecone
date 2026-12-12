@@ -10,39 +10,21 @@ use crate::engine::{
 };
 
 use super::filter::Predicate;
-use crate::gucs::{FORCE_SCAN_MODE, MODE_L_THRESHOLD};
+use crate::gucs::{FORCE_SCAN_MODE, ForceScanMode, MODE_L_THRESHOLD};
 
-pub(super) enum ScanMode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanMode {
     L,
     H,
 }
 
-/// `cubelet.force_scan_mode`, parsed; `Err` on an invalid value.
-fn parse_forced_scan_mode() -> Result<Option<ScanMode>, String> {
-    let value = FORCE_SCAN_MODE.get();
-    let Some(value) = value.as_deref() else {
-        return Ok(None);
-    };
-    match value.to_str() {
-        Ok("auto") | Ok("") => Ok(None),
-        Ok("l") | Ok("L") => Ok(Some(ScanMode::L)),
-        Ok("h") | Ok("H") => Ok(Some(ScanMode::H)),
-        _ => Err(format!(
-            "pg_cubelet: invalid cubelet.force_scan_mode value \
-             {value:?} — valid values are 'auto', 'l', and 'h'"
-        )),
-    }
-}
-
-/// Registered as a plain string GUC (pgrx exposes no check-hook
-/// surface), so an invalid value errors here at scan time rather than
-/// at `SET` time — with the valid values named.
+/// `cubelet.force_scan_mode`, unless `auto`.
 fn forced_scan_mode() -> Option<ScanMode> {
-    parse_forced_scan_mode().unwrap_or_else(|msg| {
-        crate::errors::invalid(msg)
-            .hint("SET cubelet.force_scan_mode = 'auto', 'l' or 'h'")
-            .raise()
-    })
+    match FORCE_SCAN_MODE.get() {
+        ForceScanMode::Auto => None,
+        ForceScanMode::L => Some(ScanMode::L),
+        ForceScanMode::H => Some(ScanMode::H),
+    }
 }
 
 /// The mode decision (`scan` module docs): the forced mode if set,
@@ -109,19 +91,28 @@ fn estimate_fraction(
     }
 }
 
-/// What a filtered scan of key `value` will run, for
-/// `amcostestimate`: `(mode L, estimated fraction)`. An invalid
-/// `cubelet.force_scan_mode` counts as unset; the scan reports it.
+/// What a filtered scan of a key will run, as `amcostestimate` prices
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlannedFilter {
+    pub(crate) mode: ScanMode,
+    /// The estimated fraction of rows the key matches.
+    pub(crate) fraction: f64,
+}
+
+/// The [`PlannedFilter`] of a filtered scan of key `value`.
 pub(crate) fn planned_filtered_mode(
     index: Index,
     meta: &MetaPage,
     value: i64,
-) -> (bool, f64) {
-    let est = estimate_fraction(index, meta, Some(value));
-    let mode = match parse_forced_scan_mode() {
-        Ok(Some(forced)) => forced,
-        _ if est <= MODE_L_THRESHOLD.get() => ScanMode::L,
-        _ => ScanMode::H,
-    };
-    (matches!(mode, ScanMode::L), est)
+) -> PlannedFilter {
+    let fraction = estimate_fraction(index, meta, Some(value));
+    let mode = forced_scan_mode().unwrap_or(
+        if fraction <= MODE_L_THRESHOLD.get() {
+            ScanMode::L
+        } else {
+            ScanMode::H
+        },
+    );
+    PlannedFilter { mode, fraction }
 }

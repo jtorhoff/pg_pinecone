@@ -454,6 +454,21 @@ fn am_filtered_scan_fraction_ramp_improves_recall() {
     );
 }
 
+/// `cubelet.force_scan_mode` takes `auto`, `l` or `h` in any case,
+/// and refuses anything else at `SET`, not at the next scan.
+#[pg_test]
+fn am_force_scan_mode_is_checked_at_set() {
+    run_sql("SET cubelet.force_scan_mode = 'L'");
+    assert_eq!(
+        Spi::get_one::<String>("SHOW cubelet.force_scan_mode"),
+        Ok(Some("l".to_string()))
+    );
+    let error = sql_error("SET cubelet.force_scan_mode = 'x'");
+    assert_sql_error(&error, "22023", &["cubelet.force_scan_mode"]);
+    assert_sql_hint(&error, "auto, l, h");
+    run_sql("RESET cubelet.force_scan_mode");
+}
+
 /// The mode boundary is the `cubelet.mode_l_threshold` GUC, and
 /// `cubelet.force_scan_mode` overrides the estimator outright
 /// (the documented fallback if the stats sketch misleads) —

@@ -26,7 +26,11 @@
 
 #![forbid(unsafe_code)]
 
-use super::{metapage::MetaPage, pages::Geometry};
+use super::{
+    metapage::MetaPage,
+    pages::Geometry,
+    scan::{PlannedFilter, ScanMode},
+};
 
 /// Fraction of one `cpu_operator_cost` a single code estimate costs
 /// relative to a full-precision distance eval — cheap (the heap
@@ -155,6 +159,8 @@ pub(crate) fn estimate(
 /// What a scan of a path will do, as far as pricing goes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Plan {
+    /// The planner's row estimate, or the metapage's count.
+    pub(crate) rows: f64,
     /// Rows the scan rescores (`pool`, or every match in mode L).
     pub(crate) pool: u32,
     pub(crate) nprobe: u32,
@@ -165,30 +171,31 @@ pub(crate) struct Plan {
     pub(crate) selectivity: f64,
 }
 
-/// The [`Plan`] for a path on `meta`. `planned` is the filtered mode
-/// a visible key gets (`scan::planned_filtered_mode`: mode L, the
-/// estimated fraction): mode L reads every list and rescores every
-/// match; otherwise the scan's own pool and probe count
-/// ([`super::scan::planned_pool_and_nprobe`]).
+/// The [`Plan`] for a path on `meta`. `planned` is what a visible key
+/// gets (`scan::planned_filtered_mode`): mode L reads every list and
+/// rescores every match; otherwise the scan's own pool and probe
+/// count ([`super::scan::planned_pool_and_nprobe`]).
 pub(crate) fn plan(
     meta: &MetaPage,
     planner_rows: f64,
     pushed_key: bool,
-    planned: Option<(bool, f64)>,
+    planned: Option<PlannedFilter>,
 ) -> Plan {
     let rows = rows(meta, planner_rows);
     let (pool, nprobe) = match planned {
-        Some((true, fraction)) => {
-            ((fraction * rows).ceil() as u32, meta.n_lists)
-        }
+        Some(PlannedFilter {
+            mode: ScanMode::L,
+            fraction,
+        }) => ((fraction * rows).ceil() as u32, meta.n_lists),
         _ => super::scan::planned_pool_and_nprobe(meta, pushed_key),
     };
     Plan {
+        rows,
         pool,
         nprobe,
         rescored_rows: rescore_pool(pool, rows),
         selectivity: planned
-            .map_or(1.0, |(_, fraction)| fraction.clamp(0.0, 1.0)),
+            .map_or(1.0, |planned| planned.fraction.clamp(0.0, 1.0)),
     }
 }
 
@@ -205,19 +212,19 @@ fn rows(
     }
 }
 
-/// Resolves [`CostInputs`]; kept beside the math so the field lists
-/// can't drift. `pool` and `nprobe` depend on a pushed key
-/// ([`super::scan::planned_pool_and_nprobe`]).
+/// Resolves [`CostInputs`] for `plan`; kept beside the math so the
+/// field lists can't drift.
 pub(crate) fn inputs(
     meta: &MetaPage,
-    planner_rows: f64,
+    plan: &Plan,
     heap_pages: f64,
     rescore_pages_fetched: f64,
-    pool: u32,
-    nprobe: u32,
 ) -> CostInputs {
+    let Plan {
+        rows, pool, nprobe, ..
+    } = *plan;
     CostInputs {
-        rows: rows(meta, planner_rows),
+        rows,
         heap_pages,
         is_flat: meta.is_flat,
         dim: meta.dim,
@@ -508,20 +515,25 @@ mod tests {
         assert_eq!(
             unfiltered,
             Plan {
+                rows: 50_000.0,
                 pool: 200,
                 nprobe: 5,
                 rescored_rows: 200.0,
                 selectivity: 1.0,
             }
         );
-        let keyed = plan(&meta, 50_000.0, true, Some((false, 0.2)));
+        let planned =
+            |mode, fraction| Some(PlannedFilter { mode, fraction });
+        let keyed =
+            plan(&meta, 50_000.0, true, planned(ScanMode::H, 0.2));
         assert_eq!(keyed.pool, FALLBACK_POOL);
         assert_eq!(keyed.selectivity, 0.2);
-        let mode_l = plan(&meta, 50_000.0, true, Some((true, 0.001)));
+        let mode_l =
+            plan(&meta, 50_000.0, true, planned(ScanMode::L, 0.001));
         assert_eq!((mode_l.pool, mode_l.nprobe), (50, meta.n_lists));
         assert_eq!(mode_l.selectivity, 0.001);
         // No planner rows: the metapage's 1,000 cap the pool.
-        let empty = plan(&meta, 0.0, true, Some((false, 1.5)));
+        let empty = plan(&meta, 0.0, true, planned(ScanMode::H, 1.5));
         assert_eq!(empty.rescored_rows, 1000.0);
         assert_eq!(empty.selectivity, 1.0);
     }

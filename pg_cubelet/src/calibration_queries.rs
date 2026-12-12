@@ -24,7 +24,10 @@ use pgrx::{
     spi::{Spi, quote_identifier, quote_qualified_identifier},
 };
 
-use crate::engine::{calibrate::MIN_SAMPLES, metric::first_non_finite};
+use crate::engine::{
+    calibrate::MIN_SAMPLES, metapage::QueriesSource,
+    metric::first_non_finite,
+};
 use crate::guard::{self, Caught, sqlstate};
 
 /// Fewer queries than this cannot calibrate (the floor of the row
@@ -48,7 +51,8 @@ const LOCK_WAIT_MS: i32 = 2_000;
 pub(crate) struct Problem {
     pub(crate) code: PgSqlErrorCode,
     pub(crate) message: String,
-    pub(crate) hint: Option<String>,
+    /// What to do about it, for the CREATE INDEX error.
+    pub(crate) hint: String,
 }
 
 impl Problem {
@@ -60,55 +64,54 @@ impl Problem {
         Problem {
             code,
             message,
-            hint: Some(hint.to_string()),
+            hint: hint.to_string(),
         }
     }
 
-    /// An ERROR at CREATE INDEX, a WARNING at a rebuild (the caller
-    /// then calibrates on rows).
-    pub(crate) fn raise(
+    /// At CREATE INDEX: the ERROR.
+    pub(crate) fn error(self) -> ! {
+        crate::errors::error_with_code(
+            self.code,
+            format!(
+                "pg_cubelet: calibration_queries: {}",
+                self.message
+            ),
+            None,
+            Some(&self.hint),
+        )
+    }
+
+    /// At a rebuild: a WARNING, and the build calibrates on table
+    /// rows.
+    pub(crate) fn fallback(self) -> Draw {
+        pg_sys::panic::ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_WARNING,
+            format!(
+                "pg_cubelet: calibration_queries: {}; calibrating on \
+                 table rows instead",
+                self.message
+            ),
+            pgrx::function_name!(),
+        )
+        .set_hint(
+            "ALTER INDEX ... RESET (calibration_queries) stops this; \
+             fix or restore the table and REINDEX to calibrate on it \
+             again.",
+        )
+        .report(PgLogLevel::WARNING);
+        Draw::Fallback
+    }
+
+    /// [`Self::fallback`] at a rebuild, else [`Self::error`].
+    fn report(
         self,
         rebuild: bool,
-    ) {
-        let (text, hint, level) = if rebuild {
-            (
-                format!(
-                    "pg_cubelet: calibration_queries: {}; \
-                     calibrating on table rows instead",
-                    self.message
-                ),
-                Some(
-                    "ALTER INDEX ... RESET (calibration_queries) \
-                     stops this; fix or restore the table and \
-                     REINDEX to calibrate on it again."
-                        .to_string(),
-                ),
-                PgLogLevel::WARNING,
-            )
+    ) -> Draw {
+        if rebuild {
+            self.fallback()
         } else {
-            (
-                format!(
-                    "pg_cubelet: calibration_queries: {}",
-                    self.message
-                ),
-                self.hint,
-                PgLogLevel::ERROR,
-            )
-        };
-        let code = if rebuild {
-            PgSqlErrorCode::ERRCODE_WARNING
-        } else {
-            self.code
-        };
-        let mut report = pg_sys::panic::ErrorReport::new(
-            code,
-            text,
-            pgrx::function_name!(),
-        );
-        if let Some(hint) = hint {
-            report = report.set_hint(hint);
+            self.error()
         }
-        report.report(level);
     }
 }
 
@@ -402,11 +405,23 @@ pub(crate) fn check_vector(
     Ok(())
 }
 
-/// The queries a build calibrates on, and the table they came from.
+/// The queries a build calibrates on, and the table they came from:
+/// at least [`MIN_QUERIES`], each finite and of the index's
+/// dimension, as only [`fetch`] makes them.
 pub(crate) struct Drawn {
     /// `schema.table`, quoted as needed.
-    pub(crate) table: String,
-    pub(crate) vectors: Vec<Vec<f32>>,
+    table: String,
+    vectors: Vec<Vec<f32>>,
+}
+
+impl Drawn {
+    pub(crate) fn table(&self) -> &str {
+        &self.table
+    }
+
+    pub(crate) fn vectors(&self) -> &[Vec<f32>] {
+        &self.vectors
+    }
 }
 
 /// What `calibration_queries` gives a build.
@@ -417,6 +432,24 @@ pub(crate) enum Draw {
     /// on table rows.
     Fallback,
     Drawn(Drawn),
+}
+
+impl Draw {
+    /// Where the calibration's queries come from.
+    pub(crate) fn source(&self) -> QueriesSource {
+        match self {
+            Draw::Unset => QueriesSource::Rows,
+            Draw::Fallback => QueriesSource::Fallback,
+            Draw::Drawn(_) => QueriesSource::Table,
+        }
+    }
+
+    pub(crate) fn into_drawn(self) -> Option<Drawn> {
+        match self {
+            Draw::Drawn(drawn) => Some(drawn),
+            Draw::Unset | Draw::Fallback => None,
+        }
+    }
 }
 
 /// Errors that say nothing about the table: a cancel, a shutdown, a
@@ -454,10 +487,7 @@ pub(crate) fn draw(
     };
     let spec = match parse(raw) {
         Ok(spec) => spec,
-        Err(problem) => {
-            problem.raise(rebuild);
-            return Draw::Fallback;
-        }
+        Err(problem) => return problem.report(rebuild),
     };
     let indexed_type = crate::pg::column_type(heap_id, heap_attnum);
     let attempt = guard::rolled_back_caught(AssertUnwindSafe(|| {
@@ -465,10 +495,7 @@ pub(crate) fn draw(
     }));
     match attempt {
         Ok(Ok(drawn)) => Draw::Drawn(drawn),
-        Ok(Err(problem)) => {
-            problem.raise(rebuild);
-            Draw::Fallback
-        }
+        Ok(Err(problem)) => problem.report(rebuild),
         Err(caught) => {
             let rebuild = rebuild && !is_interruption(&caught);
             // A rebuild's WARNING reaches whoever ran it, not the
@@ -488,13 +515,13 @@ pub(crate) fn draw(
             } else {
                 caught.message
             };
-            Problem {
-                code: caught.code,
+            Problem::new(
+                caught.code,
                 message,
-                hint: None,
-            }
-            .raise(rebuild);
-            Draw::Fallback
+                "Make the table readable to the owner of the indexed \
+                 table, or leave calibration_queries out.",
+            )
+            .report(rebuild)
         }
     }
 }
@@ -502,10 +529,15 @@ pub(crate) fn draw(
 fn grant_hint(
     grant: &str,
     role: &Option<String>,
-) -> Option<String> {
-    role.as_ref().map(|role| {
-        format!("GRANT {grant} TO {};", quote_identifier(role))
-    })
+) -> String {
+    match role {
+        Some(role) => {
+            format!("GRANT {grant} TO {};", quote_identifier(role))
+        }
+        None => {
+            format!("GRANT {grant} to the indexed table's owner.")
+        }
+    }
 }
 
 /// The catalog and privilege checks, the lock and the read, in that
@@ -833,7 +865,9 @@ fn read(
                     let hash = rows
                         .get::<i64>(2)
                         .expect("pg_cubelet: reading a query's hash")
-                        .unwrap_or_default();
+                        // `hashtextextended` is strict; the value is
+                        // not NULL.
+                        .expect("pg_cubelet: a query's hash is NULL");
                     rejected = Some(Problem::new(
                         PgSqlErrorCode::ERRCODE_DATA_EXCEPTION,
                         malformed.message(&format!(
@@ -1011,7 +1045,7 @@ mod tests {
                 && problem.message.contains("\"b\""),
             "{problem:?}"
         );
-        assert!(problem.hint.unwrap().contains("public.q(column)"));
+        assert!(problem.hint.contains("public.q(column)"));
         assert_eq!(
             choose_column("public.q", &columns, Some("b"), 8)
                 .unwrap()

@@ -103,11 +103,20 @@ pub(crate) static SCAN_PRUNE: GucSetting<bool> =
 /// fell to 0.914 on a correlated key.
 pub(crate) static MODE_L_THRESHOLD: GucSetting<f64> =
     GucSetting::<f64>::new(0.01);
-/// `SHOW cubelet.force_scan_mode`'s default: `'auto'` (estimator +
-/// threshold), `'l'` or `'h'`. Overrides the stats sketch where it
-/// misleads (`engine::stats`).
-pub(crate) static FORCE_SCAN_MODE: GucSetting<Option<CString>> =
-    GucSetting::<Option<CString>>::new(Some(c"auto"));
+/// `cubelet.force_scan_mode`: `auto` (the boot value: the estimate
+/// against `cubelet.mode_l_threshold`), `l` or `h`. Overrides the
+/// stats sketch where it misleads (`engine::stats`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PostgresGucEnum)]
+pub(crate) enum ForceScanMode {
+    #[name = c"auto"]
+    Auto,
+    #[name = c"l"]
+    L,
+    #[name = c"h"]
+    H,
+}
+pub(crate) static FORCE_SCAN_MODE: GucSetting<ForceScanMode> =
+    GucSetting::<ForceScanMode>::new(ForceScanMode::Auto);
 
 // ---- builds ----
 
@@ -281,7 +290,7 @@ pub(crate) fn init() {
         GucContext::Userset,
         GucFlags::default(),
     );
-    GucRegistry::define_string_guc(
+    GucRegistry::define_enum_guc(
         c"cubelet.force_scan_mode",
         c"Forces every filtered pg_cubelet scan's mode: 'auto' \
           (selectivity estimate vs cubelet.mode_l_threshold), 'l', \

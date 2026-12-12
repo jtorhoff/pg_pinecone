@@ -101,7 +101,7 @@ pub(crate) use self::{
     directory::cached_directory,
     ivf::{Scorer, kernel_for_scan, tid_of},
     last_scan::{last_scan_mode_name, last_scan_stats},
-    mode::planned_filtered_mode,
+    mode::{PlannedFilter, ScanMode, planned_filtered_mode},
     params::{ASSUMED_TOP_K, planned_pool_and_nprobe},
 };
 #[cfg(feature = "pg_test")]
@@ -124,7 +124,7 @@ use self::last_scan::{
     ScanPath, record_scan_batch, record_scan_capped,
     record_scan_mode, reset_scan_stats,
 };
-use self::mode::{ScanMode, choose_filtered_mode};
+use self::mode::choose_filtered_mode;
 
 pub(crate) fn scan_prune() -> bool {
     crate::gucs::SCAN_PRUNE.get()
@@ -193,10 +193,17 @@ pub(crate) struct Scan<'a> {
     order_by: &'a pg_sys::ScanKeyData,
 }
 
-impl Scan<'_> {
+/// The filter column's attribute number in the index, after the
+/// vector.
+const FILTER_ATTNO: pg_sys::AttrNumber = 2;
+/// The filter opclasses' one strategy, equality (`opclass.rs`'s
+/// `OPERATOR 1`).
+const EQUALITY_STRATEGY: pg_sys::StrategyNumber = 1;
+
+impl<'a> Scan<'a> {
     /// # Safety
     /// `scan` is the descriptor Postgres handed `amgettuple`, with
-    /// the one ORDER BY key `ambeginscan` requires.
+    /// the one ORDER BY key `ambeginscan` requires, valid for `'a`.
     pub(crate) unsafe fn from_raw(
         scan: pg_sys::IndexScanDesc
     ) -> Self {
@@ -237,7 +244,9 @@ impl Scan<'_> {
         self.keys
             .iter()
             .map(|key| {
-                if key.sk_attno != 2 || key.sk_strategy != 1 {
+                if key.sk_attno != FILTER_ATTNO
+                    || key.sk_strategy != EQUALITY_STRATEGY
+                {
                     // internal
                     error!(
                         "pg_cubelet: unexpected scan key (attno {}, \
