@@ -58,7 +58,8 @@ pub(crate) fn index_drift(
     let (open, meta) =
         require_native_index(&idx, "cubelet.index_drift");
     require_readable(&idx, "cubelet.index_drift");
-    let (inserted, total, drift) = compute_drift(open.index(), &meta);
+    let (inserted, total, drift) =
+        compute_drift(open.index(), &meta).columns();
     (inserted, total, Some(drift))
 }
 

@@ -198,7 +198,7 @@ pub(crate) unsafe fn build_index(
         metapage::write(
             idx,
             &MetaPage {
-                tag: metapage::Stored::CURRENT.tag,
+                tag: metapage::Stored::CURRENT.tag(),
                 metric,
                 is_flat: true,
                 heap_attnum,
@@ -356,7 +356,7 @@ pub(crate) unsafe fn build_index(
     metapage::write(
         idx,
         &MetaPage {
-            tag: metapage::Stored::CURRENT.tag,
+            tag: metapage::Stored::CURRENT.tag(),
             metric,
             is_flat: false,
             heap_attnum,

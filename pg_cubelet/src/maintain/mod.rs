@@ -83,7 +83,7 @@ pub(super) fn open_native(
 /// What these readers get from block 0: the metapage, or for an
 /// older layout tag only what it stores
 /// (`metapage::read_or_older_tag`).
-pub(super) type Meta = Result<metapage::MetaPage, metapage::Stored>;
+pub(super) type Meta = Result<metapage::MetaPage, metapage::OlderTag>;
 
 /// [`open_native`] and the metapage, warning if the index is offline.
 pub(super) fn require_native_index(
@@ -111,7 +111,7 @@ pub(super) fn warn_if_offline(
     }
     let stored = match meta {
         Ok(meta) => meta.stored(),
-        Err(stored) => *stored,
+        Err(older) => older.stored(),
     };
     if stored.is_older()
         && WARNED.with_borrow_mut(|w| {
@@ -138,23 +138,49 @@ fn drift_from_counts(
     (inserted, total, drift_fraction)
 }
 
-/// `(inserted, total, drift_fraction)`.
-pub(super) type Drift = (Option<i64>, Option<i64>, f64);
+/// How far inserts have moved an index from its build.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drift {
+    /// An older layout tag: no count is decoded, and drift 1.0 so
+    /// that scheduled maintenance rebuilds it whatever its threshold.
+    OlderTag,
+    Counted {
+        inserted: i64,
+        total: i64,
+        fraction: f64,
+    },
+}
 
-/// An index of an older layout tag has no count decoded, and drift
-/// 1.0 so that scheduled maintenance rebuilds it whatever its
-/// threshold.
+impl Drift {
+    /// `(inserted_since_build, total, drift_fraction)` as SQL
+    /// reports them.
+    pub(super) fn columns(self) -> (Option<i64>, Option<i64>, f64) {
+        match self {
+            Self::OlderTag => (None, None, 1.0),
+            Self::Counted {
+                inserted,
+                total,
+                fraction,
+            } => (Some(inserted), Some(total), fraction),
+        }
+    }
+}
+
 pub(super) fn compute_drift(
     index: Index,
     meta: &Meta,
 ) -> Drift {
     let Ok(meta) = meta else {
-        return (None, None, 1.0);
+        return Drift::OlderTag;
     };
     let inserted = metapage::read_inserted_count_fresh(index);
-    let (inserted, total, drift) =
+    let (inserted, total, fraction) =
         drift_from_counts(meta.total_vectors, inserted);
-    (Some(inserted), Some(total), drift)
+    Drift::Counted {
+        inserted,
+        total,
+        fraction,
+    }
 }
 
 #[cfg(test)]

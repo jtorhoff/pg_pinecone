@@ -58,7 +58,7 @@ pg_pinecone's history.
 - **`cubelet.force_scan_mode` is checked at `SET`.** It is an enum setting now: an unknown value is 22023
   when set (was an error at the next filtered scan), and `''` is no longer accepted; use `auto`.
 - **`VACUUM` keeps an offline index's statistics.** On an index this build cannot read, `VACUUM` warns
-  once and leaves `pg_class.reltuples` and `relpages` as they were (was zeros). An index whose page layout
+  and leaves `pg_class.reltuples` and `relpages` as they were (was zeros). An index whose page layout
   is newer than this build is refused before any of its fields are read.
 - **PostgreSQL 19.** Supported next to 17 and 18; the Dockerfile builds 19 by default. pgrx moves to 0.20.1
   (Rust 1.99.1+), so source builds need `cargo-pgrx` 0.20.1. PGXN recommends pgvector 0.8.7. No catalog

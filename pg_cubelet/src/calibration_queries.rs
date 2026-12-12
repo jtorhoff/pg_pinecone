@@ -49,10 +49,10 @@ const LOCK_WAIT_MS: i32 = 2_000;
 /// Why a table of queries cannot be used.
 #[derive(Debug)]
 pub(crate) struct Problem {
-    pub(crate) code: PgSqlErrorCode,
-    pub(crate) message: String,
+    code: PgSqlErrorCode,
+    message: String,
     /// What to do about it, for the CREATE INDEX error.
-    pub(crate) hint: String,
+    hint: String,
 }
 
 impl Problem {
@@ -496,8 +496,16 @@ pub(crate) fn draw(
     match attempt {
         Ok(Ok(drawn)) => Draw::Drawn(drawn),
         Ok(Err(problem)) => problem.report(rebuild),
+        // Says nothing about the table: raised as it was caught.
+        Err(caught) if is_interruption(&caught) => {
+            crate::errors::error_with_code(
+                caught.code,
+                caught.message,
+                None,
+                None,
+            )
+        }
         Err(caught) => {
-            let rebuild = rebuild && !is_interruption(&caught);
             // A rebuild's WARNING reaches whoever ran it, not the
             // owner: the text of an error a view
             // raised stays in the server log.

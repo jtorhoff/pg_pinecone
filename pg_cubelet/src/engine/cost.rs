@@ -164,8 +164,6 @@ pub(crate) struct Plan {
     /// Rows the scan rescores (`pool`, or every match in mode L).
     pub(crate) pool: u32,
     pub(crate) nprobe: u32,
-    /// [`rescore_pool`]: `pool` capped by the row count.
-    pub(crate) rescored_rows: f64,
     /// The fraction of rows the path returns: the sketch's estimate
     /// for a planned key, else 1.
     pub(crate) selectivity: f64,
@@ -193,9 +191,15 @@ pub(crate) fn plan(
         rows,
         pool,
         nprobe,
-        rescored_rows: rescore_pool(pool, rows),
         selectivity: planned
             .map_or(1.0, |planned| planned.fraction.clamp(0.0, 1.0)),
+    }
+}
+
+impl Plan {
+    /// [`rescore_pool`]: `pool` capped by the row count.
+    pub(crate) fn rescored_rows(&self) -> f64 {
+        rescore_pool(self.pool, self.rows)
     }
 }
 
@@ -518,7 +522,6 @@ mod tests {
                 rows: 50_000.0,
                 pool: 200,
                 nprobe: 5,
-                rescored_rows: 200.0,
                 selectivity: 1.0,
             }
         );
@@ -534,7 +537,7 @@ mod tests {
         assert_eq!(mode_l.selectivity, 0.001);
         // No planner rows: the metapage's 1,000 cap the pool.
         let empty = plan(&meta, 0.0, true, planned(ScanMode::H, 1.5));
-        assert_eq!(empty.rescored_rows, 1000.0);
+        assert_eq!(empty.rescored_rows(), 1000.0);
         assert_eq!(empty.selectivity, 1.0);
     }
 }

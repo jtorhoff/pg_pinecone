@@ -130,7 +130,7 @@ fn price(path: &PlannedPath<'_>) -> Priced {
     let meta = match metapage::read_or_older_tag(index) {
         Ok(meta) if !meta.needs_reindex() => meta,
         Ok(meta) => return offline(index, meta.stored()),
-        Err(stored) => return offline(index, stored),
+        Err(older) => return offline(index, older.stored()),
     };
     let planned =
         (path.pushed_key && meta.has_filter() && !meta.is_flat)
@@ -153,7 +153,7 @@ fn price(path: &PlannedPath<'_>) -> Priced {
         &meta,
         &plan,
         path.heap_pages as f64,
-        path.pages_fetched(plan.rescored_rows),
+        path.pages_fetched(plan.rescored_rows()),
     );
     let (startup, total, pages) = crate::engine::cost::estimate(
         &inputs,

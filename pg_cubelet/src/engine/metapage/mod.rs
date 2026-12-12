@@ -84,12 +84,27 @@ pub(crate) const LAYOUT_VERSION: u32 = 2;
 /// format version and, within it, the list page layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stored {
-    pub(crate) tag: u32,
-    pub(crate) format: u32,
-    pub(crate) layout: u32,
+    tag: u32,
+    format: u32,
+    layout: u32,
+}
+
+/// What block 0 of an index of an older layout tag stores: only
+/// [`read_or_older_tag`] makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OlderTag(Stored);
+
+impl OlderTag {
+    pub(crate) fn stored(self) -> Stored {
+        self.0
+    }
 }
 
 impl Stored {
+    pub(crate) fn tag(self) -> u32 {
+        self.tag
+    }
+
     pub(crate) const CURRENT: Stored = Stored {
         tag: META_TAG,
         format: FORMAT_VERSION,
@@ -217,8 +232,8 @@ impl MetaPage {
         self.filter_kind != FilterKind::None
     }
 
-    /// The filter column's kind; `None` for an unfiltered index, never
-    /// `Some(FilterKind::None)`.
+    /// The filter column's kind; `None` for an unfiltered index,
+    /// never `Some(FilterKind::None)`.
     pub(crate) fn filter(&self) -> Option<FilterKind> {
         self.has_filter().then_some(self.filter_kind)
     }
@@ -460,8 +475,9 @@ pub(crate) fn native_codec(dim: u32) -> (u32, u32, u32) {
 /// layout tag raises 55000 ([`refuse_old_format`]); a reader that
 /// answers for an offline index uses [`read_or_older_tag`].
 pub(crate) fn read(index: Index) -> MetaPage {
-    read_or_older_tag(index)
-        .unwrap_or_else(|stored| refuse_old_format(index, stored))
+    read_or_older_tag(index).unwrap_or_else(|older| {
+        refuse_old_format(index, older.stored())
+    })
 }
 
 /// [`read`], or for an older layout tag `Err` with what block 0
@@ -470,7 +486,7 @@ pub(crate) fn read(index: Index) -> MetaPage {
 /// read.
 pub(crate) fn read_or_older_tag(
     index: Index
-) -> Result<MetaPage, Stored> {
+) -> Result<MetaPage, OlderTag> {
     if let Some(meta) = super::cache::meta(index) {
         return Ok(meta);
     }
@@ -480,7 +496,7 @@ pub(crate) fn read_or_older_tag(
         let stored = stored_of(&payload, version)
             .unwrap_or(Stored::from_word(version, 0));
         if stored.has_older_tag() {
-            return Err(stored);
+            return Err(OlderTag(stored));
         }
         // A newer format or page layout is refused before any field
         // is read: its codes may be ones this build does not know.

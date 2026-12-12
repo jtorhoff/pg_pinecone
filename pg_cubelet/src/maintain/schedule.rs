@@ -253,12 +253,12 @@ enum Attempt {
     Gone,
     /// The drift check or the REINDEX raised this message.
     Failed(String),
-    /// Checked; `drift` is NULL when the index can't report one.
-    Checked { reindexed: bool, drift: Option<f64> },
+    /// Checked; `drift` is what `index_drift` reported.
+    Checked { reindexed: bool, drift: f64 },
 }
 
-/// Whether the index is offline (an older format). A gone index is
-/// not: the attempt reports it.
+/// Whether the index is offline (older than this build reads). A
+/// gone index is not: the attempt reports it.
 fn is_offline(index_relid: pg_sys::Oid) -> bool {
     OpenIndex::open(index_relid, ACCESS_SHARE).is_some_and(|open| {
         metapage::stale_native_format(open.index()).is_some()
@@ -269,8 +269,8 @@ fn attempt(
     index_relid: pg_sys::Oid,
     drift_threshold: f64,
 ) -> Attempt {
-    // Drift 1.0 reaches any threshold: a REINDEX is the only way back
-    // online.
+    // Threshold 0: any drift rebuilds an offline index; a REINDEX
+    // is the only way back online.
     let drift_threshold = if is_offline(index_relid) {
         0.0
     } else {
@@ -322,6 +322,11 @@ fn attempt(
                 .expect(
                     "pg_cubelet: maintenance attempt drift_fraction \
                      query failed",
+                )
+                // `index_drift` always reports a fraction.
+                .expect(
+                    "pg_cubelet: maintenance attempt drift_fraction \
+                     unexpectedly NULL",
                 ),
         }
     })
@@ -402,10 +407,10 @@ fn record_failure(
 fn record_success(
     index_relid: pg_sys::Oid,
     reindexed: bool,
-    drift: Option<f64>,
+    drift: f64,
 ) {
     let drift = if reindexed {
-        Some(0.0)
+        0.0
     } else {
         drift
     };
@@ -545,12 +550,17 @@ pub(crate) fn maintenance_status() -> Vec<MaintenanceStatusRow> {
     rows.into_iter()
         .map(|r| {
             let (index_name, drift) = live_drift(r.index_relid);
+            let (inserted, total, fraction) = drift
+                .map(Drift::columns)
+                .map_or((None, None, None), |(i, t, f)| {
+                    (i, t, Some(f))
+                });
             MaintenanceStatusRow {
                 index_name,
                 drift_threshold: r.drift_threshold,
-                inserted_since_build: drift.and_then(|d| d.0),
-                total: drift.and_then(|d| d.1),
-                drift_fraction: drift.map(|d| d.2),
+                inserted_since_build: inserted,
+                total,
+                drift_fraction: fraction,
                 queue_parked: r.queue_parked,
                 last_error: r.last_error,
                 last_maintained_at: r.last_maintained_at,

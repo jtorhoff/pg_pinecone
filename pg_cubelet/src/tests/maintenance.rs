@@ -86,7 +86,7 @@ fn an_insert_refuses_a_filter_column_the_index_lacks() {
     assert_sql_error(
         &error,
         "XX002",
-        &["a filter column on an index of 1 column"],
+        &["a filter column on an index with no column for it"],
     );
     assert_sql_hint(&error, "REINDEX INDEX");
 }

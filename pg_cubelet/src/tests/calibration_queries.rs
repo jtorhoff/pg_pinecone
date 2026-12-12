@@ -811,6 +811,49 @@ fn native_calib_queries_a_rebuild_falls_back_to_rows_with_a_warning()
         Some("public.calq_fb_view"),
     ));
     assert_sql_error(&error, "P0001", &["SECRET-TEXT-FROM-VIEW"]);
+    assert_sql_hint(&error, "Make the table readable");
+
+    // An interruption (here a deadlock) is not about the table:
+    // raised as caught, without the hint, at a rebuild too.
+    Spi::run(
+        r#"
+            CREATE FUNCTION calq_fb_deadlock(v vector) RETURNS VECTOR
+                LANGUAGE plpgsql
+                AS $$
+            BEGIN RAISE EXCEPTION 'calq deadlock' USING ERRCODE =
+                '40P01'; END
+            $$
+        "#,
+    )
+    .expect("function");
+    Spi::run(
+        r#"
+            CREATE VIEW calq_fb_dl_view AS
+            SELECT calq_fb_deadlock(embedding)::VECTOR(16) AS
+                embedding
+            FROM calq_fb_q
+        "#,
+    )
+    .expect("view");
+    let interrupted = |error: SqlError| {
+        assert_sql_error(&error, "40P01", &["calq deadlock"]);
+        assert!(
+            !error.message.contains("calibration_queries")
+                && error.hint.is_none(),
+            "{error:?}"
+        );
+    };
+    interrupted(sql_error(&calq_create_sql(
+        "calq_fb_new",
+        "calq_fb",
+        Some("public.calq_fb_dl_view"),
+    )));
+    Spi::run(
+        "ALTER INDEX calq_fb_idx SET (calibration_queries = \
+         'public.calq_fb_dl_view')",
+    )
+    .expect("set");
+    interrupted(sql_error("REINDEX INDEX calq_fb_idx"));
 }
 
 #[pg_test]

@@ -263,8 +263,8 @@ fn am_format_newer_native_index_is_refused_until_reindex() {
 }
 
 /// A newer page layout is refused before any field is read: a
-/// metric code the newer build added is 55000 "REINDEX it", not a
-/// corrupt index.
+/// metric code the newer build added is 55000 "REINDEX it" at a
+/// scan and an insert, not a corrupt index.
 #[pg_test]
 fn am_format_a_newer_layout_is_refused_before_its_fields_are_read() {
     let table = "am_fmt_newer_layout";
@@ -281,11 +281,19 @@ fn am_format_a_newer_layout_is_refused_before_its_fields_are_read() {
     ));
     Spi::run("SET enable_seqscan = on")
         .expect("restore enable_seqscan");
-    assert_sql_error(
-        &error,
-        "55000",
-        &["format version 3 with page layout 3", "REINDEX it"],
-    );
+    let refused = |error: SqlError| {
+        assert_sql_error(
+            &error,
+            "55000",
+            &["format version 3 with page layout 3", "REINDEX it"],
+        );
+    };
+    refused(error);
+    refused(sql_error(&format!(
+        "INSERT INTO {table} (id, embedding) VALUES (9000, \
+         '{}'::VECTOR)",
+        vector_literal(&vectors[7])
+    )));
 }
 
 /// `(num_pages, estimated_count)` of one `ambulkdelete` pass over
@@ -438,6 +446,18 @@ fn am_format_an_older_layout_tag_needs_a_reindex() {
     let (_, warnings) =
         capture_warnings(|| vacuum_pass(&index, table, true));
     nf_warns_to_reindex(&warnings, &index, "VACUUM");
+    let (_, estimated, cleaned) = vacuum_stats(&index, table);
+    assert!(estimated && cleaned, "VACUUM keeps its statistics");
+
+    let (calibration, warnings) = capture_warnings(|| {
+        Spi::get_one::<bool>(&format!(
+            "SELECT nprobe IS NULL AND pool IS NULL AND \
+             calib_samples = 0 AND queries_count = 0 FROM \
+             cubelet.index_calibration('{index}')"
+        ))
+    });
+    assert_eq!(calibration.expect("index_calibration"), Some(true));
+    nf_warns_to_reindex(&warnings, &index, "index_calibration");
 
     let no_drift = "inserted_since_build IS NULL AND total IS NULL \
                     AND drift_fraction = 1";

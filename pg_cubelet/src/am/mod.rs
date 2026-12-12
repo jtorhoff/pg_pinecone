@@ -223,8 +223,8 @@ unsafe extern "C-unwind" fn aminsert(
         if meta.has_filter() && columns < 2 {
             crate::errors::corrupt!(
                 idx,
-                "pg_cubelet: corrupt metapage — a filter column on an \
-                 index of {columns} column"
+                "pg_cubelet: corrupt metapage — a filter column \
+                 on an index with no column for it"
             );
         }
         let row = IndexRow::from_raw(
@@ -299,7 +299,9 @@ unsafe extern "C-unwind" fn ambulkdelete(
             Ok(meta) => {
                 return skip_offline(index, meta.stored(), stats);
             }
-            Err(stored) => return skip_offline(index, stored, stats),
+            Err(older) => {
+                return skip_offline(index, older.stored(), stats);
+            }
         };
         // Postgres always passes a callback here (only cleanup omits
         // it); without one there is nothing to purge.
