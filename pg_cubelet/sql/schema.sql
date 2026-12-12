@@ -151,9 +151,9 @@ CREATE FUNCTION cubelet.index_drift(
     idx regclass                    /* PgRelation */
 )
 RETURNS TABLE (
-    inserted_since_build bigint,    /* i64 */
-    total bigint,                   /* i64 */
-    drift_fraction double precision /* f64 */
+    inserted_since_build bigint,    /* Option < i64 > */
+    total bigint,                   /* Option < i64 > */
+    drift_fraction double precision /* Option < f64 > */
 )
 RETURNS NULL ON NULL INPUT
 LANGUAGE c /* Rust */
