@@ -21,12 +21,26 @@ The dev profile builds `pg_cubelet` at opt-level 2 (debug assertions stay on): t
 Before pushing, run what CI runs:
 
 ```bash
-cargo +nightly-2026-12-10 fmt --all -- --check   # rustfmt.toml uses nightly options; the CI pin
+cargo fmt --all -- --check
+rustfmt --edition 2024 --check pg_cubelet/src/tests/*.rs   # include!d, so cargo fmt skips them
 python3 scripts/check-error-macros.py
 cargo clippy --workspace --all-targets --no-default-features --features pg_cubelet/pg19 -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features --features pg_cubelet/pg19,pg_cubelet/pg_test -- -D warnings
 ./scripts/schema-snapshot.sh --check pg19   # after a schema change drop --check to refresh pg_cubelet/sql/schema.sql (needs libpg_query 18.1.0)
 ```
+
+Also required, though CI does not run them yet:
+
+```bash
+cargo machete   # unused dependencies
+for v in pg17 pg18; do   # CI lints pg19 only; version-specific #[cfg] code needs these
+  cargo clippy --workspace --all-targets --no-default-features --features pg_cubelet/$v -- -D warnings
+  cargo clippy --workspace --all-targets --no-default-features --features pg_cubelet/$v,pg_cubelet/pg_test -- -D warnings
+done
+```
+
+The crate's `[lints]` (`undocumented_unsafe_blocks`, `ptr_as_ptr`, `unused_qualifications`) are
+requirements: fix a warning, don't `allow` it.
 
 CI required checks: `pgrx-tests-pg19`, `docker-pg19`, `lint`.
 Main requires green CI; don't merge red.
@@ -47,7 +61,8 @@ point at it.
 - **The restart precedes the update**, so the new library serves the old catalog for a
   window. Code that runs before `ALTER EXTENSION UPDATE` must work without new columns/kinds.
 - **On-disk layout changes bump the index format version** (`FORMAT_VERSION` in
-  `local/metapage.rs`) and add a reader branch or a refusal.
+  `engine/metapage/mod.rs`) and add a reader branch or a refusal. Exceptions (unreleased list page
+  layouts, the metapage's own tag): [docs/contributing.md](docs/contributing.md#rules).
 - **User-facing errors are `errors::SqlError` with a real SQLSTATE and a HINT naming the next SQL to run.**
   `error!()` is XX000: only for can't-happen internals, marked `// internal`; `scripts/check-error-macros.py`
   enforces it. Codes: docs/contributing.md#errors.
@@ -59,6 +74,12 @@ point at it.
 
 - Keep comments and PR text short; state the why in as few words as possible.
 - Match the surrounding code's idiom and comment density.
+- 70 columns for every Rust source line, comments and string literals included (`max_width = 70`).
+  Stable rustfmt neither wraps comments nor splits strings, so wrap those by hand; count characters, not
+  bytes.
+- SQL in a Rust string literal goes through `pgfmt --style mozilla`: pipe the statement through
+  it and paste the result back at the literal's indentation. It leaves `--` comments alone: wrap those
+  at 70 columns too, counting the Rust indentation.
 - New behavior ships with a `#[pg_test]`; a bug fix ships with a test that fails without it.
 - User-facing changes get a `CHANGELOG.md` entry under Unreleased; a new SQL function or GUC also goes in
   [docs/reference.md](docs/reference.md).

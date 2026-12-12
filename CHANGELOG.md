@@ -7,10 +7,13 @@ pg_pinecone's history.
 
 - **Renamed: pg_cubelet, a fork of pg_pinecone (native engine only).** Extension, library and crate
   `pg_cubelet`; access method `USING cubelet`; schema `cubelet`; settings `cubelet.*`; message prefix
-  `pg_cubelet:`; default index name `<table>_<column>_cubelet_idx`. Operator class names are unchanged, and
-  so is the on-disk format but for the list page layout (below). There is no `ALTER EXTENSION UPDATE` from
-  pg_pinecone: drop it and build the indexes again ([runbook](docs/runbook.md#moving-from-pg_pinecone)). In-place upgrades start at 0.1.0;
-  the next release brings `pg_cubelet--0.1.0--<new>.sql`. Not affiliated with Pinecone Systems; see NOTICE.
+  `pg_cubelet:`; default index name `<table>_<column>_cubelet_idx`. Operator class names are unchanged; the
+  on-disk format is not: one metapage layout (tag 4, no `mode` byte) for filtered and unfiltered indexes,
+  and the list page layout below. A pg_pinecone index's metapage is an unknown version: every scan and
+  insert refuses it until a `REINDEX`. There is no `ALTER EXTENSION UPDATE` from pg_pinecone: drop it and
+  build the indexes again ([runbook](docs/runbook.md#moving-from-pg_pinecone)). In-place upgrades start at
+  0.1.0; the next release brings `pg_cubelet--0.1.0--<new>.sql`. Not affiliated with Pinecone Systems; see
+  NOTICE.
 - **Only the native engine.** pg_cubelet is the `cubelet` index access method (IVF lists of RaBitQ codes,
   built and queried in-process) and its maintenance. Not carried over from pg_pinecone: the document lane
   (`track_docs`, `search_docs`, `headline`, the ad-hoc document API and the rest),
@@ -23,6 +26,11 @@ pg_pinecone's history.
     `partition_column` too).
   - `cubelet.doctor()` takes no argument and checks the install, the operator classes, indexes this build
     cannot read, the worker and parked maintenance.
+  - `pinecone._debug_local_list_pages` is now `cubelet._debug_list_pages`.
+  - No `mode` reloption: drop `WITH (mode = 'local')` (or `'auto'`) from `CREATE INDEX`; naming it is
+    `22023 unrecognized parameter "mode"`.
+  - No `k_bits` reloption (ignored since pg_pinecone 0.10): drop `WITH (k_bits = ...)`; naming it is
+    `22023 unrecognized parameter "k_bits"`.
   - `pinecone.outbox_max_attempts` is now `cubelet.maintenance_max_attempts`. No counterpart for
     `pinecone.api_key`, `control_plane_url`, `timeout_ms`, `source_tag`, `sync_mode`, `backfill_round_ms`,
     `am_min_topk`, `am_max_topk`, `am_cloud`, `am_region`, `scan_factor` and `max_candidates`.
@@ -41,13 +49,17 @@ pg_pinecone's history.
   (page layout 2), so an insert writes its record in place and WAL logs those bytes; before, it rewrote the
   page and logged an image of it. At 768 dimensions an insert writes about 4 KB of WAL instead of 10 KB, heap
   row included (between checkpoints the index's share falls from about 7 KB to under 1 KB). An index of
-  layout 1 (pg_pinecone 0.10 to 0.13, and pg_cubelet's development builds) is refused with `has format
-  version 3 with page layout 1 (this build reads layout 2): REINDEX it`; pg_pinecone's indexes are dropped
-  with it anyway (above).
+  layout 1 (pg_pinecone 0.10 to 0.13, and pg_cubelet's development builds) has an older metapage too, and
+  is refused with it (above).
 - **Clearer errors.** A heap vector whose dimension differs from the index's is 22000 (was XX002) and its
-  HINT names the row; an unknown mode, metric or filter-kind byte in the metapage is XX002 with a `REINDEX` hint
+  HINT names the row; an unknown metric or filter-kind byte in the metapage is XX002 with a `REINDEX` hint
   (was XX000); `create_index`'s missing-column errors and `CREATE INDEX` on a non-vector column get a HINT.
   The default index name is cut at 63 bytes, not characters.
+- **`cubelet.force_scan_mode` is checked at `SET`.** It is an enum setting now: an unknown value is 22023
+  when set (was an error at the next filtered scan), and `''` is no longer accepted; use `auto`.
+- **`VACUUM` keeps an offline index's statistics.** On an index this build cannot read, `VACUUM` warns
+  and leaves `pg_class.reltuples` and `relpages` as they were (was zeros). An index whose page layout
+  is newer than this build is refused before any of its fields are read.
 - **PostgreSQL 19.** Supported next to 17 and 18; the Dockerfile builds 19 by default. pgrx moves to 0.20.1
   (Rust 1.99.1+), so source builds need `cargo-pgrx` 0.20.1. PGXN recommends pgvector 0.8.7. No catalog
   change.
@@ -76,6 +88,11 @@ pg_pinecone's history.
   SQLSTATE or the prefix instead; [reference.md](docs/reference.md#errors) lists them. No catalog change.
 - **`COMMENT ON` the public SQL API.** Every public function and table in schema `cubelet` has a one-line
   comment with an example call, so `\df+`, `\dt+` and `obj_description()` describe it.
+- **A malformed `vector` value is refused.** A value whose dimension its length does not hold (corrupt
+  data, or another type's datum) raised no error and was read past its end; it is now `22000`
+  naming the row, the query vector or the inserted vector.
+- **`cubelet.index_drift` and `index_calibration` name a table dropped mid-call.** They raised Postgres's
+  `relation with OID N does not exist`; it is now `42P01` naming the index, with a hint to check it.
 
 ## 0.13.0 — 2026-11-16
 

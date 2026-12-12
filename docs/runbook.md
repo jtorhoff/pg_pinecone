@@ -99,7 +99,7 @@ SELECT * FROM cubelet.index_calibration('items_idx');
 -- nprobe | pool | calib_nprobe | calib_pool | calib_recall | calib_samples | target_recall | calib_reached | queries_source | queries_count
 ```
 
-- `nprobe` and `pool` are what an unfiltered scan uses (`SET cubelet.scan_fraction` and `cubelet.rescore_multiplier` override them per session). `calib_samples = 0` means the build measured nothing (a table under 500 rows, or a flat index, which scans exactly and shows `NULL`s): the pg_pinecone 0.9.0 constants apply.
+- `nprobe` and `pool` are what an unfiltered scan uses (`SET cubelet.scan_fraction` and `cubelet.rescore_multiplier` override them per session). `calib_samples = 0` means the build measured nothing (a table under 500 rows, or a flat index, which scans exactly and shows `NULL`s): the fallback defaults apply, `ceil(4 x sqrt(n_lists))` lists and 1,000 rows.
 - `calib_reached = f` means no pair on the grid reached the target (the NOTICE said so) and the cheapest pair near the best recall was kept, which on data with no cluster structure can be a near-exhaustive scan. Lower `target_recall` to trade recall for speed, unset a `rescore_multiplier` that pins the pool too low, or raise `n_lists`.
 - By default the sample is rows of the table (each left out of its own search), so the numbers describe queries that look like the rows; for a query set unlike the data, [calibrate on real queries](#calibrate-with-real-queries) instead. A query set unlike the data (question embeddings against passage embeddings, queries concentrated on a few tenants) can land below the target: on wiki_dpr rows read 0.01 to 0.04 above held-out queries, and the build's 0.01 offset covers a part of that. Measure recall@10 of real queries against the exact answers (the same query with `SET cubelet.am_enabled = off`), sweep `cubelet.scan_fraction` and `cubelet.rescore_multiplier` with `SET`, then pin the pool in the index with `ALTER INDEX items_idx SET (rescore_multiplier = 5)` and `REINDEX` (the build calibrates the probe count for that pool), or raise `target_recall` until the measured recall is where you want it.
 - A query the first batch cannot fill (a `LIMIT` above the pool, a selective `WHERE` the index cannot push) goes on under `cubelet.iterative_scan = auto`, up to `cubelet.max_scan_tuples` rescored rows: watch `capped` in `cubelet.last_scan_stats()`; `SET cubelet.iterative_scan = off` returns the whole rescored pool and nothing more (the early stop, `cubelet.scan_prune`, is `auto`'s first batch only).
@@ -127,7 +127,7 @@ SELECT queries_source, queries_count, calib_nprobe, calib_recall FROM cubelet.in
 - **Dump and restore.** `pg_dump` writes the option into the `CREATE INDEX`, which a restore runs after loading the data but before it restores GRANTs and refreshes materialized views. The build then fails, and the restore goes on without the index (or stops, with `--exit-on-error` or `ON_ERROR_STOP`), when the owner of the indexed table reads the queries through a GRANT (a table or schema another role owns) or the queries are a materialized view. A parallel `pg_restore -j` can also build the index before the queries table is loaded (it does not know the dependency). Restore without `-j` when the queries are a table (or a view over tables) the indexed table's owner owns, in `public` or a schema that role owns; otherwise create the index after the restore.
 - **Refresh.** Replace the rows when the workload moves and `REINDEX`: inserts into the table of queries recalibrate nothing.
 
-**When centroids are rebuilt.** The IVF centroids (and the calibrated-Hamming stats) are computed
+**When centroids are rebuilt.** The IVF centroids (and the calibrated probe count and pool) are computed
 once at `CREATE INDEX` and recomputed **only** by a full build/REINDEX — there is no incremental or
 scheduled centroid refresh, and `aminsert` never moves them (it assigns each new row to the nearest
 existing centroid). So the centroid-rebuild cadence is exactly your REINDEX cadence: **none by
@@ -176,7 +176,7 @@ it in its next round, whatever its threshold.
 
 **The blocking-REINDEX caveat (read this before turning `auto_maintain` on).** There is no
 `REINDEX CONCURRENTLY` here — the build has real reasons to reject it (see
-`local/vacuum.rs`'s "CIC/RIC decision": a flat/bootstrap index has no TIDs to enumerate, and the k-means
+`engine/vacuum.rs`'s "Why `CREATE INDEX CONCURRENTLY` is rejected": a flat/bootstrap index has no TIDs to enumerate, and the k-means
 snapshot/catch-up-insert interplay is unvalidated). A maintenance REINDEX therefore takes the
 **same locks as any plain `REINDEX INDEX`** — it blocks writes to the table and blocks reads that
 would use this index for the whole rebuild. Turning `cubelet.auto_maintain` on means the worker can
@@ -292,8 +292,8 @@ pg_cubelet is pg_pinecone's native engine under a new name: extension `pg_cubele
 method `USING cubelet` (was `USING pinecone`), schema and functions `cubelet.*` (was `pinecone.*`), settings
 `cubelet.*` (was `pinecone.*`, same names after the prefix). Postgres cannot rename an installed extension, so
 there is no `ALTER EXTENSION ... UPDATE` across: the indexes are built again. Your tables, rows and vector
-columns stay. Indexes of pg_pinecone 0.14.0 have the same on-disk format, but they belong to the `pinecone`
-access method and go with it. From pg_pinecone 0.13.0 or earlier, first keep what only pg_pinecone holds
+columns stay. Indexes of pg_pinecone have another metapage layout, which pg_cubelet does not read, and they belong to
+the `pinecone` access method and go with it. From pg_pinecone 0.13.0 or earlier, first keep what only pg_pinecone holds
 (its `attach_storage` for each detached table, its `recover_quarantine`). On every node, per Postgres major:
 
 1. **`DROP EXTENSION pg_pinecone CASCADE;`** in every database that has it. It takes the `USING pinecone`
@@ -302,7 +302,7 @@ access method and go with it. From pg_pinecone 0.13.0 or earlier, first keep wha
    in `shared_preload_libraries`, rename the `pinecone.*` settings in `postgresql.conf` or `ALTER SYSTEM`
    to `cubelet.*`, and restart Postgres.
 3. **`CREATE EXTENSION pg_cubelet;`** in each database, then build each index again (`cubelet.create_index(tbl,
-   col)`, or `CREATE INDEX ... USING cubelet`) and schedule its maintenance again (`cubelet.schedule_maintenance`).
+   col)`, or `CREATE INDEX ... USING cubelet`, without pg_pinecone's `mode` or `k_bits` reloptions) and schedule its maintenance again (`cubelet.schedule_maintenance`).
    `cubelet.doctor()` should report no failure.
 
 Queries need no change: they use pgvector's operators, not the index name. Code that calls `pinecone.*`
