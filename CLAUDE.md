@@ -29,6 +29,19 @@ cargo clippy --workspace --all-targets --no-default-features --features pg_cubel
 ./scripts/schema-snapshot.sh --check pg19   # after a schema change drop --check to refresh pg_cubelet/sql/schema.sql (needs libpg_query 18.1.0)
 ```
 
+Also required, though CI does not run them yet:
+
+```bash
+cargo machete   # unused dependencies
+for v in pg17 pg18; do   # CI lints pg19 only; version-specific #[cfg] code needs these
+  cargo clippy --workspace --all-targets --no-default-features --features pg_cubelet/$v -- -D warnings
+  cargo clippy --workspace --all-targets --no-default-features --features pg_cubelet/$v,pg_cubelet/pg_test -- -D warnings
+done
+```
+
+The crate's `[lints]` (`undocumented_unsafe_blocks`, `ptr_as_ptr`, `unused_qualifications`) are
+requirements: fix a warning, don't `allow` it.
+
 CI required checks: `pgrx-tests-pg19`, `docker-pg19`, `lint`.
 Main requires green CI; don't merge red.
 Before opening a PR you **must** run `/code-review` locally on the branch and fix what it finds.
