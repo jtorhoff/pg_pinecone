@@ -58,8 +58,8 @@ pub(crate) fn index_drift(
     let (open, meta) =
         require_native_index(&idx, "cubelet.index_drift");
     require_readable(&idx, "cubelet.index_drift");
-    let drift = compute_drift(open.index(), &meta);
-    (drift.map(|d| d.0), drift.map(|d| d.1), drift.map(|d| d.2))
+    let (inserted, total, drift) = compute_drift(open.index(), &meta);
+    (inserted, total, Some(drift))
 }
 
 /// Implements `cubelet.index_format`. Reads block 0 fresh without

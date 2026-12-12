@@ -138,15 +138,23 @@ fn drift_from_counts(
     (inserted, total, drift_fraction)
 }
 
-/// `None` for an index of an older layout tag: no count of its
-/// metapage is decoded.
+/// `(inserted, total, drift_fraction)`.
+pub(super) type Drift = (Option<i64>, Option<i64>, f64);
+
+/// An index of an older layout tag has no count decoded, and drift
+/// 1.0 so that scheduled maintenance rebuilds it whatever its
+/// threshold.
 pub(super) fn compute_drift(
     index: Index,
     meta: &Meta,
-) -> Option<(i64, i64, f64)> {
-    let meta = meta.as_ref().ok()?;
+) -> Drift {
+    let Ok(meta) = meta else {
+        return (None, None, 1.0);
+    };
     let inserted = metapage::read_inserted_count_fresh(index);
-    Some(drift_from_counts(meta.total_vectors, inserted))
+    let (inserted, total, drift) =
+        drift_from_counts(meta.total_vectors, inserted);
+    (Some(inserted), Some(total), drift)
 }
 
 #[cfg(test)]

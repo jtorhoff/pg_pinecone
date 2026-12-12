@@ -310,7 +310,8 @@ format change:
 - **An index of an older metapage layout tag** (none yet: a later layout change lists the tag it replaces)
   is treated like one of an older format, without reading any other field of it: `pg_cubelet index '...'
   has older metapage layout N (this build reads 4): REINDEX it`; `index_drift` and `maintenance_status()`
-  report its drift as `NULL`, and `reindex_native_indexes()` rebuilds it.
+  report its counts as `NULL` and its `drift_fraction` as 1, so scheduled maintenance rebuilds it in its
+  next round, and so does `reindex_native_indexes()`.
 - **A block 0 of no known layout** (pg_pinecone's tags 2 and 3, or a corrupt one) fails every scan and
   insert with SQLSTATE 55000,
   `pg_cubelet: index metapage has unknown version N`; `index_format` answers `(NULL, false)` and `REINDEX`

@@ -389,7 +389,7 @@ fn am_format_index_format_rejects_other_relations_and_unknown_pages()
 /// An older layout tag (tag 1 in test builds) reads as needing a
 /// REINDEX, with no field decoded: scans and inserts refuse the
 /// index, the planner, VACUUM and the drift readers warn and go on
-/// (drift NULL, not zeros), `doctor` lists it for
+/// (counts NULL, drift 1), `doctor` lists it for
 /// `reindex_native_indexes`, which rebuilds it.
 #[pg_test]
 fn am_format_an_older_layout_tag_needs_a_reindex() {
@@ -440,7 +440,7 @@ fn am_format_an_older_layout_tag_needs_a_reindex() {
     nf_warns_to_reindex(&warnings, &index, "VACUUM");
 
     let no_drift = "inserted_since_build IS NULL AND total IS NULL \
-                    AND drift_fraction IS NULL";
+                    AND drift_fraction = 1";
     let (drift, warnings) = capture_warnings(|| {
         Spi::get_one::<bool>(&format!(
             "SELECT {no_drift} FROM cubelet.index_drift('{index}')"

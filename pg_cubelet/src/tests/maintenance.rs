@@ -382,6 +382,34 @@ fn maintenance_auto_maintain_rebuilds_an_offline_index_far_below_its_threshold()
     assert!(!parked, "the schedule is not parked");
 }
 
+/// An older layout tag (tag 1 in test builds) has no counts to
+/// read, so it reports drift 1 and the next round rebuilds it.
+#[pg_test]
+fn maintenance_auto_maintain_rebuilds_an_older_layout_tag() {
+    install_am_opclasses();
+    let table = "maint_older_tag";
+    // drift ~0.0909, far below the threshold
+    build_index_with_drift(table, 9, 1000, 100);
+    let index = format!("{table}_idx");
+    Spi::run(&format!(
+        "SELECT cubelet.schedule_maintenance('{index}', 0.5)"
+    ))
+    .expect("schedule_maintenance");
+    Spi::run("SET cubelet.auto_maintain = on")
+        .expect("enable auto_maintain");
+    am_format_write(&index, 0, 1);
+    assert_eq!(
+        am_format_of(&index),
+        (Some(3), false),
+        "premise: offline"
+    );
+
+    let reindexed = crate::maintain::run_round();
+
+    assert_eq!(reindexed, 1, "rebuilt in the next round");
+    assert_eq!(am_format_of(&index), (Some(3), true));
+}
+
 #[pg_test]
 fn maintenance_auto_maintain_off_never_fires() {
     install_am_opclasses();

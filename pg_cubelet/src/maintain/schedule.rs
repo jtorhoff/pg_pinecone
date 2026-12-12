@@ -6,7 +6,7 @@
 use pgrx::{PgRelation, prelude::*, spi::Spi};
 
 use super::{
-    ACCESS_SHARE, compute_drift, require_native_index,
+    ACCESS_SHARE, Drift, compute_drift, require_native_index,
     warn_if_offline,
 };
 use crate::{
@@ -548,8 +548,8 @@ pub(crate) fn maintenance_status() -> Vec<MaintenanceStatusRow> {
             MaintenanceStatusRow {
                 index_name,
                 drift_threshold: r.drift_threshold,
-                inserted_since_build: drift.map(|d| d.0),
-                total: drift.map(|d| d.1),
+                inserted_since_build: drift.and_then(|d| d.0),
+                total: drift.and_then(|d| d.1),
                 drift_fraction: drift.map(|d| d.2),
                 queue_parked: r.queue_parked,
                 last_error: r.last_error,
@@ -560,11 +560,8 @@ pub(crate) fn maintenance_status() -> Vec<MaintenanceStatusRow> {
 }
 
 /// `(index_name, drift)` for `index_relid` — `drift = None` (and a
-/// `'<dropped:OID>'` name) if it no longer resolves, and `None` for
-/// an older layout tag ([`compute_drift`]).
-fn live_drift(
-    index_relid: pg_sys::Oid
-) -> (String, Option<(i64, i64, f64)>) {
+/// `'<dropped:OID>'` name) if it no longer resolves.
+fn live_drift(index_relid: pg_sys::Oid) -> (String, Option<Drift>) {
     let exists = Spi::get_one_with_args::<bool>(
         r#"
             SELECT EXISTS (
@@ -588,5 +585,5 @@ fn live_drift(
     let index = open.index();
     let meta = metapage::read_or_older_tag(index);
     warn_if_offline(index, &meta, "maintenance_status");
-    (index.name(), compute_drift(index, &meta))
+    (index.name(), Some(compute_drift(index, &meta)))
 }
